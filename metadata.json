@@ -1,0 +1,6 @@
+{
+  "name": "Suyog AI Studio",
+  "description": "Native Android AI creative studio with Gemini chat, image generation, AI storyboard-to-MP4 video creator, Google Sign-In, and Firestore cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

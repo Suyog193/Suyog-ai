@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0A0A0F" />
+  <meta name="description" content="SUYOG AI STUDIO — Multi-Engine AI Chat, Unlimited 3P AI Photo Generator, and AI Video Storyboard Studio." />
+  <title>SUYOG AI STUDIO</title>
+  <link rel="icon" type="image/jpeg" href="/assets/suyog-logo.jpg" />
+  <link rel="apple-touch-icon" href="/assets/suyog-logo.jpg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="intro-splash" class="intro-splash" aria-label="SUYOG AI STUDIO Loading">
+    <div class="intro-splash-content">
+      <img class="intro-splash-logo" src="/assets/suyog-logo.jpg" alt="SUYOG AI STUDIO Symbol" />
+      <div class="intro-splash-title">SUYOG</div>
+      <div class="intro-splash-sub">AI STUDIO</div>
+    </div>
+  </div>
+
+  <header class="navbar">
+    <a class="brand" href="/">
+      <img class="brand-logo" src="/assets/suyog-logo.jpg" alt="SUYOG AI STUDIO Logo" />
+      <div>
+        <div class="brand-title">SUYOG</div>
+        <div class="brand-accent">AI STUDIO</div>
+      </div>
+    </a>
+    <div class="nav-actions">
+      <button id="install-pwa-btn" class="btn btn-primary" hidden>Install App</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <img class="hero-logo" src="/assets/suyog-logo.jpg" alt="SUYOG AI STUDIO Brand Symbol" />
+      <h1>SUYOG AI STUDIO</h1>
+      <p>Universal Multi-Engine AI Chat, Unlimited 3P AI Photo Studio, and Storyboard Video Creator — fast, responsive, and installable on every device.</p>
+    </section>
+
+    <nav class="tabs" aria-label="Studio Sections">
+      <button class="tab-btn active" data-tab="chat">
+        <img class="tab-icon" src="/assets/suyog-logo.jpg" alt="" />
+        <span>AI Chat</span>
+      </button>
+      <button class="tab-btn" data-tab="photo">
+        <span>AI Photo</span>
+      </button>
+      <button class="tab-btn" data-tab="video">
+        <span>AI Video</span>
+      </button>
+      <button class="tab-btn" data-tab="creations">
+        <img class="tab-icon" src="/assets/suyog-logo.jpg" alt="" />
+        <span>My Creations</span>
+      </button>
+      <button class="tab-btn" data-tab="update">
+        <span>Software Update</span>
+      </button>
+    </nav>
+
+    <!-- AI Chat -->
+    <section id="panel-chat" class="panel active">
+      <div class="card">
+        <div class="row" style="margin-bottom: 12px;">
+          <label for="chat-engine" class="meta" style="margin: 0;">AI Engine:</label>
+          <select id="chat-engine" class="select" style="max-width: 260px;">
+            <option value="openai">Auto / ChatGPT 3P</option>
+            <option value="claude-hybridspace">Claude 3P Gateway</option>
+            <option value="mistral">Blackbox / Code AI</option>
+            <option value="searchgpt">Universal Web AI</option>
+          </select>
+        </div>
+        <div id="chat-feed" class="chat-feed">
+          <div class="bubble ai">
+            <div class="meta">SUYOG AI STUDIO</div>
+            <div>Ask me anything — coding, study, Hindi/English writing, math, or creative ideas!</div>
+          </div>
+        </div>
+        <div class="row">
+          <input id="chat-input" class="input" type="search" enterkeyhint="send" placeholder="Ask anything in English, Hindi, or Hinglish..." style="flex: 1;" />
+          <button id="chat-send-btn" class="btn btn-primary" type="button">Send</button>
+        </div>
+        <div id="chat-status" class="status"></div>
+      </div>
+    </section>
+
+    <!-- AI Photo -->
+    <section id="panel-photo" class="panel">
+      <div class="card">
+        <textarea id="photo-prompt" class="textarea" placeholder="Describe the photo you want to create..."></textarea>
+        <div class="row" style="margin-top: 12px;">
+          <select id="photo-model" class="select" style="flex: 1; min-width: 140px;">
+            <option value="flux">3P FLUX (HQ)</option>
+            <option value="turbo">3P Turbo (Fast)</option>
+          </select>
+          <select id="photo-ratio" class="select" style="flex: 1; min-width: 120px;">
+            <option value="16:9">16:9 Wide</option>
+            <option value="9:16">9:16 Reel</option>
+            <option value="1:1">1:1 Square</option>
+          </select>
+          <select id="photo-style" class="select" style="flex: 1; min-width: 140px;">
+            <option value="Cinematic">Cinematic</option>
+            <option value="Photorealistic">Photorealistic</option>
+            <option value="Anime">Anime</option>
+            <option value="3D Cartoon">3D Cartoon</option>
+            <option value="Fantasy">Fantasy</option>
+          </select>
+        </div>
+        <div class="row" style="margin-top: 12px;">
+          <button id="photo-generate-btn" class="btn btn-primary" type="button">
+            <img class="tab-icon" src="/assets/suyog-logo.jpg" alt="" />
+            <span>Generate Photo</span>
+          </button>
+          <button id="photo-download-btn" class="btn btn-secondary" type="button" hidden>Download PNG</button>
+        </div>
+        <div id="photo-status" class="status"></div>
+        <img id="photo-preview" class="preview-img" alt="Generated AI Photo" hidden />
+      </div>
+    </section>
+
+    <!-- AI Video -->
+    <section id="panel-video" class="panel">
+      <div class="card">
+        <textarea id="video-prompt" class="textarea" placeholder="Describe your video concept or story..."></textarea>
+        <div class="row" style="margin-top: 12px;">
+          <select id="video-style" class="select" style="max-width: 220px;">
+            <option value="Cinematic">Cinematic</option>
+            <option value="Cyberpunk">Cyberpunk</option>
+            <option value="Anime">Anime</option>
+            <option value="3D Animation">3D Animation</option>
+          </select>
+          <button id="video-generate-btn" class="btn btn-primary" type="button">
+            <img class="tab-icon" src="/assets/suyog-logo.jpg" alt="" />
+            <span>Generate Storyboard</span>
+          </button>
+        </div>
+        <div id="video-status" class="status"></div>
+      </div>
+      <div id="video-scenes" class="grid"></div>
+    </section>
+
+    <!-- My Creations -->
+    <section id="panel-creations" class="panel">
+      <div class="card">
+        <input id="creations-search" class="input" type="search" enterkeyhint="search" placeholder="Search creations..." />
+      </div>
+      <div id="creations-empty" class="empty-state">
+        <img class="hero-logo" src="/assets/suyog-logo.jpg" alt="SUYOG AI STUDIO Symbol" style="width: 56px; height: 56px; border-radius: 15px;" />
+        <h3>No creations saved yet</h3>
+        <p>Generated photos and storyboards appear here automatically.</p>
+      </div>
+      <div id="creations-grid" class="grid"></div>
+    </section>
+
+    <!-- Software Update -->
+    <section id="panel-update" class="panel">
+      <div class="card">
+        <h2 style="margin-top: 0;">Software Update</h2>
+        <p>Current Installed Version: <strong id="installed-version">1.2.0</strong></p>
+        <p>Latest Available Version: <strong id="latest-version">1.2.0</strong></p>
+        <p id="update-notes" style="color: #94a3b8;"></p>
+        <div class="row">
+          <button id="update-check-btn" class="btn btn-secondary" type="button">Check for Updates</button>
+          <button id="update-apply-btn" class="btn btn-primary" type="button" hidden>Update Now</button>
+        </div>
+        <div id="update-status" class="status"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div>SUYOG AI STUDIO — Official Web &amp; Android Creative Platform</div>
+    <div class="footer-links">
+      <button type="button" data-info="about">About</button>
+      <button type="button" data-info="contact">Contact</button>
+      <button type="button" data-info="privacy">Privacy Policy</button>
+      <button type="button" data-info="terms">Terms of Service</button>
+    </div>
+    <div id="footer-info-box" class="status"></div>
+  </footer>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

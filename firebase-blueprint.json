@@ -1,0 +1,267 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated creator profile and studio preferences stored under /users/{userId}.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Creator display name from Google Sign-In or profile settings."
+        },
+        "email": {
+          "type": "string",
+          "description": "Creator email address (private to owner)."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Creator avatar URL from Google Sign-In."
+        },
+        "preferredAspectRatio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3"],
+          "description": "Default aspect ratio for Image and Video Studio."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "preferredAspectRatio", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A Gemini AI chat or prompt-engineering workspace session owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Concise session title."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["CHAT", "PROMPT_LAB"],
+          "description": "Workspace mode for this session."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier last used in this session."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of persisted messages in this session."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Short preview of the latest message."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "title", "mode", "modelUsed", "messageCount", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single immutable user or model message turn inside a chat session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Parent chat session document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "model"],
+          "description": "Turn speaker role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "hasImageAttachment": {
+          "type": "boolean",
+          "description": "Whether the turn included a multimodal image attachment."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier used to produce model replies."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "sessionId", "role", "text", "hasImageAttachment", "modelUsed", "createdAt"]
+    },
+    "StudioCreation": {
+      "title": "StudioCreation",
+      "description": "Saved image, MP4 video reel, or prompt blueprint synced to the creator vault.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["IMAGE", "VIDEO", "PROMPT"],
+          "description": "Creation media type."
+        },
+        "title": {
+          "type": "string",
+          "description": "Creation title."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Original creator prompt."
+        },
+        "enhancedPrompt": {
+          "type": "string",
+          "description": "Optional AI-enhanced prompt."
+        },
+        "aspectRatio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3"],
+          "description": "Media aspect ratio."
+        },
+        "stylePreset": {
+          "type": "string",
+          "description": "Selected creative style preset."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["DRAFT", "READY"],
+          "description": "Creation lifecycle state."
+        },
+        "localFilePath": {
+          "type": "string",
+          "description": "Optional on-device cached PNG/MP4 path for immediate preview and export."
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "description": "Duration in seconds for rendered MP4 videos (0 for images/prompts)."
+        },
+        "sceneCount": {
+          "type": "integer",
+          "description": "Number of storyboard scenes for video creations."
+        },
+        "sceneSummaries": {
+          "type": "array",
+          "description": "Bounded list of up to 12 scene descriptions for video storyboards."
+        },
+        "modelUsed": {
+          "type": "string",
+          "description": "Gemini model identifier used."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "type", "title", "prompt", "aspectRatio", "stylePreset", "status", "durationSeconds", "sceneCount", "sceneSummaries", "modelUsed", "createdAt", "updatedAt"]
+    },
+    "AppInstallation": {
+      "title": "AppInstallation",
+      "description": "Anonymous per-device install & live presence heartbeat under /appInstallations/{deviceId}, readable strictly by the verified app owner.",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "description": "Anonymous install UUID matching the document ID." },
+        "appVersion": { "type": "string", "description": "Installed app versionName." },
+        "platform": { "type": "string", "enum": ["android"], "description": "Client platform." },
+        "online": { "type": "boolean", "description": "Whether the app is currently in the foreground." },
+        "signedIn": { "type": "boolean", "description": "Whether the device is currently signed in with Google." },
+        "notificationsEnabled": { "type": "boolean", "description": "Whether Android update notifications are enabled on this device." },
+        "firstSeenAt": { "type": "string", "format": "date-time", "description": "Immutable initial install timestamp." },
+        "lastActiveAt": { "type": "string", "format": "date-time", "description": "Most recent presence heartbeat timestamp." }
+      },
+      "required": ["deviceId", "appVersion", "platform", "online", "signedIn", "firstSeenAt", "lastActiveAt"]
+    },
+    "SoftwareUpdateConfig": {
+      "title": "SoftwareUpdateConfig",
+      "description": "Owner-published live in-app software release config including themePreset, smoothnessPreset, and feature flags.",
+      "type": "object",
+      "properties": {
+        "latestVersion": { "type": "string" },
+        "latestVersionCode": { "type": "integer" },
+        "minimumRequiredVersion": { "type": "string" },
+        "releaseDate": { "type": "string" },
+        "releaseNotes": { "type": "string" },
+        "bugFixes": { "type": "string" },
+        "updateAvailable": { "type": "boolean" },
+        "forceUpdate": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "deploymentStatus": { "type": "string", "enum": ["LIVE", "ROLLOUT", "STAGING", "PAUSED", "ROLLED_BACK"] },
+        "updateDeploymentUrl": { "type": "string" },
+        "themePreset": { "type": "string", "enum": ["EMERALD_AMOLED", "CLASSIC_CYAN", "ROYAL_GOLD_AMOLED", "CRIMSON_AMOLED"] },
+        "smoothnessPreset": { "type": "string", "enum": ["ULTRA_SMOOTH", "BALANCED", "REDUCED_MOTION"] },
+        "enableUnlimitedAi": { "type": "boolean" },
+        "enableUltra4kMedia": { "type": "boolean" },
+        "enablePromptEnhancer": { "type": "boolean" },
+        "enableMultiAiChat": { "type": "boolean" },
+        "enableHaptics": { "type": "boolean" },
+        "publishedByEmail": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestVersion", "latestVersionCode", "minimumRequiredVersion", "releaseDate", "releaseNotes", "bugFixes", "updateAvailable", "forceUpdate", "notificationsEnabled", "deploymentStatus", "updateDeploymentUrl", "publishedByEmail", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated creator profile and studio preferences."
+    },
+    "/users/{userId}/chatSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "Owner-isolated Gemini chat and prompt studio sessions."
+    },
+    "/users/{userId}/chatSessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Immutable conversation turns scoped under a chat session."
+    },
+    "/users/{userId}/creations/{creationId}": {
+      "schema": { "$ref": "#/entities/StudioCreation" },
+      "description": "Owner-isolated vault of generated images, MP4 video storyboards, and saved prompts."
+    },
+    "/appConfig/softwareUpdate": {
+      "schema": { "$ref": "#/entities/SoftwareUpdateConfig" },
+      "description": "Owner-published live release metadata, theme, smoothness, and feature bundle readable by all clients."
+    },
+    "/appInstallations/{deviceId}": {
+      "schema": { "$ref": "#/entities/AppInstallation" },
+      "description": "Anonymous app install and live active-user telemetry strictly readable only by the verified app owner."
+    }
+  }
+}

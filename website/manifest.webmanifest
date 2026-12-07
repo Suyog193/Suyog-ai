@@ -1,0 +1,19 @@
+{
+  "name": "SUYOG AI STUDIO",
+  "short_name": "SUYOG AI",
+  "description": "SUYOG AI STUDIO — Multi-Engine AI Chat, Unlimited 3P AI Photo Generator, and AI Video Storyboard Studio.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0A0A0F",
+  "theme_color": "#0A0A0F",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/assets/suyog-logo.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

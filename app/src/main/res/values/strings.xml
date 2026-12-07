@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">Suyog AI Studio</string>
+    <string name="action_share">Share</string>
+    <string name="cd_studio_logo">Suyog AI Studio emblem</string>
+    <string name="cd_google_logo">Google logo</string>
+    <string name="cd_sessions_drawer">Open chat session history</string>
+    <string name="cd_attach_image">Attach photo from Android Photo Picker</string>
+    <string name="cd_send_prompt">Send prompt to Suyog AI</string>
+    <string name="cd_generated_image">AI generated studio artwork</string>
+</resources>

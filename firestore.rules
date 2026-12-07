@@ -1,0 +1,388 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidAspectRatio(value) {
+      return value is string && value in ['1:1', '16:9', '9:16', '4:3'];
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 100 &&
+             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 200)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 1000)) &&
+             isValidAspectRatio(data.preferredAspectRatio) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatSession(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.mode is string &&
+             data.mode in ['CHAT', 'PROMPT_LAB'] &&
+             data.modelUsed is string &&
+             data.modelUsed.size() >= 1 &&
+             data.modelUsed.size() <= 80 &&
+             data.messageCount is int &&
+             data.messageCount >= 0 &&
+             data.messageCount <= 10000 &&
+             data.lastMessagePreview is string &&
+             data.lastMessagePreview.size() <= 300 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidChatMessage(data, userId, sessionId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.sessionId is string &&
+             data.sessionId == sessionId &&
+             isValidId(data.sessionId) &&
+             data.role is string &&
+             data.role in ['user', 'model'] &&
+             data.text is string &&
+             data.text.size() >= 1 &&
+             data.text.size() <= 20000 &&
+             data.hasImageAttachment is bool &&
+             data.modelUsed is string &&
+             data.modelUsed.size() <= 80 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidStudioCreation(data, userId) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.userId == userId &&
+             data.type is string &&
+             data.type in ['IMAGE', 'VIDEO', 'PROMPT'] &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 140 &&
+             data.prompt is string &&
+             data.prompt.size() >= 1 &&
+             data.prompt.size() <= 4000 &&
+             (!('enhancedPrompt' in data) || data.enhancedPrompt == null || (data.enhancedPrompt is string && data.enhancedPrompt.size() <= 4000)) &&
+             isValidAspectRatio(data.aspectRatio) &&
+             data.stylePreset is string &&
+             data.stylePreset.size() <= 80 &&
+             data.status is string &&
+             data.status in ['DRAFT', 'READY'] &&
+             (!('localFilePath' in data) || data.localFilePath == null || (data.localFilePath is string && data.localFilePath.size() <= 500)) &&
+             data.durationSeconds is int &&
+             data.durationSeconds >= 0 &&
+             data.durationSeconds <= 120 &&
+             data.sceneCount is int &&
+             data.sceneCount >= 0 &&
+             data.sceneCount <= 12 &&
+             data.sceneSummaries is list &&
+             data.sceneSummaries.size() <= 12 &&
+             (data.sceneSummaries.size() == 0 || (data.sceneSummaries[0] is string && data.sceneSummaries[0].size() <= 500)) &&
+             data.modelUsed is string &&
+             data.modelUsed.size() >= 1 &&
+             data.modelUsed.size() <= 80 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       userId.size() >= 1 && userId.size() <= 128 &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'preferredAspectRatio', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'preferredAspectRatio', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       userId.size() >= 1 && userId.size() <= 128 &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'preferredAspectRatio', 'updatedAt']);
+
+      allow delete: if isOwner(userId);
+
+      // Chat & Prompt Lab Sessions
+      match /chatSessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'mode', 'modelUsed', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'mode', 'modelUsed', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+                         isValidChatSession(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidChatSession(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'modelUsed', 'messageCount', 'lastMessagePreview', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        // Immutable Conversation Turns
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(sessionId);
+
+          allow create: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(messageId) &&
+                           incoming().keys().hasAll(['userId', 'sessionId', 'role', 'text', 'hasImageAttachment', 'modelUsed', 'createdAt']) &&
+                           incoming().keys().hasOnly(['userId', 'sessionId', 'role', 'text', 'hasImageAttachment', 'modelUsed', 'createdAt']) &&
+                           isValidChatMessage(incoming(), userId, sessionId) &&
+                           exists(/databases/$(database)/documents/users/$(userId)/chatSessions/$(sessionId));
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+        }
+      }
+
+      // Unified Creator Vault (Images, Videos, Saved Prompts)
+      match /creations/{creationId} {
+        allow get: if isOwner(userId) && isValidId(creationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(creationId) &&
+                         incoming().keys().hasAll(['userId', 'type', 'title', 'prompt', 'aspectRatio', 'stylePreset', 'status', 'durationSeconds', 'sceneCount', 'sceneSummaries', 'modelUsed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'type', 'title', 'prompt', 'enhancedPrompt', 'aspectRatio', 'stylePreset', 'status', 'localFilePath', 'durationSeconds', 'sceneCount', 'sceneSummaries', 'modelUsed', 'createdAt', 'updatedAt']) &&
+                         isValidStudioCreation(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(creationId) &&
+                         isValidStudioCreation(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().type == existing().type &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           // Action 1: Edit DRAFT creation or promote DRAFT -> READY
+                           (existing().status == 'DRAFT' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'prompt', 'enhancedPrompt', 'aspectRatio', 'stylePreset', 'status', 'localFilePath', 'durationSeconds', 'sceneCount', 'sceneSummaries', 'modelUsed', 'updatedAt'])) ||
+                           // Action 2: Terminal READY creation allows title/localFilePath metadata refresh only
+                           (existing().status == 'READY' &&
+                            incoming().status == 'READY' &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'localFilePath', 'updatedAt']))
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(creationId);
+      }
+    }
+
+    // --- CENTRALIZED SOFTWARE UPDATE REGISTRY (ADMIN-CONTROLLED) ---
+    function isUpdateAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'suyogssawant15@gmail.com';
+    }
+
+    function isValidSemVer(v) {
+      return v is string &&
+             v.size() >= 5 &&
+             v.size() <= 24 &&
+             v.matches('^[0-9]+\\.[0-9]+\\.[0-9]+$');
+    }
+
+    function isValidOptionalSemVer(v) {
+      return v is string &&
+             (v.size() == 0 || isValidSemVer(v));
+    }
+
+    function isValidHttpsUrlOrEmpty(u) {
+      return u is string &&
+             u.size() <= 500 &&
+             (u.size() == 0 || u.matches('^https://.+'));
+    }
+
+    function isValidThemePreset(t) {
+      return t is string && t in ['EMERALD_AMOLED', 'CLASSIC_CYAN', 'ROYAL_GOLD_AMOLED', 'CRIMSON_AMOLED'];
+    }
+
+    function isValidSmoothnessPreset(s) {
+      return s is string && s in ['ULTRA_SMOOTH', 'BALANCED', 'REDUCED_MOTION'];
+    }
+
+    function isValidSoftwareUpdateConfig(data) {
+      return isValidSemVer(data.latestVersion) &&
+             data.latestVersionCode is int &&
+             data.latestVersionCode >= 1 &&
+             data.latestVersionCode <= 999999 &&
+             isValidSemVer(data.minimumRequiredVersion) &&
+             data.releaseDate is string &&
+             data.releaseDate.size() >= 4 &&
+             data.releaseDate.size() <= 40 &&
+             data.releaseNotes is string &&
+             data.releaseNotes.size() <= 2000 &&
+             data.bugFixes is string &&
+             data.bugFixes.size() <= 2000 &&
+             data.updateAvailable is bool &&
+             data.forceUpdate is bool &&
+             data.notificationsEnabled is bool &&
+             data.deploymentStatus is string &&
+             data.deploymentStatus in ['LIVE', 'ROLLOUT', 'STAGING', 'PAUSED', 'ROLLED_BACK'] &&
+             isValidHttpsUrlOrEmpty(data.updateDeploymentUrl) &&
+             (!('themePreset' in data) || isValidThemePreset(data.themePreset)) &&
+             (!('smoothnessPreset' in data) || isValidSmoothnessPreset(data.smoothnessPreset)) &&
+             (!('enableUnlimitedAi' in data) || data.enableUnlimitedAi is bool) &&
+             (!('enableUltra4kMedia' in data) || data.enableUltra4kMedia is bool) &&
+             (!('enablePromptEnhancer' in data) || data.enablePromptEnhancer is bool) &&
+             (!('enableMultiAiChat' in data) || data.enableMultiAiChat is bool) &&
+             (!('enableHaptics' in data) || data.enableHaptics is bool) &&
+             isValidOptionalSemVer(data.previousVersion) &&
+             data.previousVersionCode is int &&
+             data.previousVersionCode >= 0 &&
+             data.previousVersionCode <= 999999 &&
+             isValidOptionalSemVer(data.previousMinimumRequiredVersion) &&
+             data.previousReleaseNotes is string &&
+             data.previousReleaseNotes.size() <= 2000 &&
+             data.previousBugFixes is string &&
+             data.previousBugFixes.size() <= 2000 &&
+             data.publishedByEmail is string &&
+             data.publishedByEmail.size() <= 200 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /appConfig/softwareUpdate {
+      // Public non-sensitive release metadata readable by signed-in and guest app clients
+      allow get: if true;
+      allow list: if false;
+
+      // Only the verified app owner/administrator can publish or roll back releases
+      allow create, update: if isUpdateAdmin() &&
+                               incoming().keys().hasAll([
+                                 'latestVersion',
+                                 'latestVersionCode',
+                                 'minimumRequiredVersion',
+                                 'releaseDate',
+                                 'releaseNotes',
+                                 'bugFixes',
+                                 'updateAvailable',
+                                 'forceUpdate',
+                                 'notificationsEnabled',
+                                 'deploymentStatus',
+                                 'updateDeploymentUrl',
+                                 'previousVersion',
+                                 'previousVersionCode',
+                                 'previousMinimumRequiredVersion',
+                                 'previousReleaseNotes',
+                                 'previousBugFixes',
+                                 'publishedByEmail',
+                                 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'latestVersion',
+                                 'latestVersionCode',
+                                 'minimumRequiredVersion',
+                                 'releaseDate',
+                                 'releaseNotes',
+                                 'bugFixes',
+                                 'updateAvailable',
+                                 'forceUpdate',
+                                 'notificationsEnabled',
+                                 'deploymentStatus',
+                                 'updateDeploymentUrl',
+                                 'themePreset',
+                                 'smoothnessPreset',
+                                 'enableUnlimitedAi',
+                                 'enableUltra4kMedia',
+                                 'enablePromptEnhancer',
+                                 'enableMultiAiChat',
+                                 'enableHaptics',
+                                 'previousVersion',
+                                 'previousVersionCode',
+                                 'previousMinimumRequiredVersion',
+                                 'previousReleaseNotes',
+                                 'previousBugFixes',
+                                 'publishedByEmail',
+                                 'updatedAt'
+                               ]) &&
+                               isValidSoftwareUpdateConfig(incoming());
+
+      allow delete: if false;
+    }
+
+    // --- OWNER-ONLY LIVE APP INSTALLS & ACTIVE USERS ANALYTICS ---
+    function isValidAppInstallation(data, deviceId) {
+      return data.deviceId is string &&
+             data.deviceId == deviceId &&
+             isValidId(data.deviceId) &&
+             data.appVersion is string &&
+             data.appVersion.size() >= 1 &&
+             data.appVersion.size() <= 24 &&
+             data.platform is string &&
+             data.platform == 'android' &&
+             data.online is bool &&
+             data.signedIn is bool &&
+             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
+             isValidTimestamp(data.firstSeenAt) &&
+             isValidTimestamp(data.lastActiveAt);
+    }
+
+    match /appInstallations/{deviceId} {
+      // Strictly readable & listable ONLY by the verified app owner
+      allow get, list: if isUpdateAdmin();
+
+      // Any installed device (signed-in or guest) can register its anonymous install record
+      allow create: if isValidId(deviceId) &&
+                       incoming().keys().hasAll(['deviceId', 'appVersion', 'platform', 'online', 'signedIn', 'firstSeenAt', 'lastActiveAt']) &&
+                       incoming().keys().hasOnly(['deviceId', 'appVersion', 'platform', 'online', 'signedIn', 'notificationsEnabled', 'firstSeenAt', 'lastActiveAt']) &&
+                       isValidAppInstallation(incoming(), deviceId);
+
+      // Device can update its live online/active heartbeat without mutating deviceId or firstSeenAt
+      allow update: if isValidId(deviceId) &&
+                       isValidAppInstallation(incoming(), deviceId) &&
+                       incoming().deviceId == existing().deviceId &&
+                       incoming().firstSeenAt == existing().firstSeenAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['appVersion', 'platform', 'online', 'signedIn', 'notificationsEnabled', 'lastActiveAt']);
+
+      allow delete: if false;
+    }
+  }
+}
