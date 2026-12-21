@@ -82,6 +82,9 @@ class CentralUpdateRepository(context: Context) {
             require(SemVerComparator.isValidSemVer(minVer)) {
                 "Minimum required version must follow MAJOR.MINOR.PATCH format (for example, 1.2.0)."
             }
+            require(SemVerComparator.compare(minVer, latestVer) <= 0) {
+                "Minimum required version ($minVer) cannot be higher than the latest version ($latestVer)."
+            }
             require(request.latestVersionCode in 1..999_999) {
                 "Build version code must be between 1 and 999999."
             }

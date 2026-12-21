@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSmoothnessMode
+import com.example.data.model.AppTheme
 import com.example.data.model.AppThemePreset
 import com.example.data.model.AppliedReleaseBundle
 import com.example.data.model.ChatWorkspaceMode
@@ -61,6 +62,9 @@ interface WorkspaceStateStorage {
     fun getAppliedCloudUpdatedAtMs(): Long
     fun saveAppliedCloudUpdate(versionName: String, versionCode: Int, updatedAtMs: Long)
 
+    fun getAppTheme(): AppTheme
+    fun saveAppTheme(theme: AppTheme)
+
     fun getAppliedThemePreset(): AppThemePreset
     fun saveAppliedThemePreset(preset: AppThemePreset)
 
@@ -69,6 +73,12 @@ interface WorkspaceStateStorage {
 
     fun getLastNotifiedUpdateVersionCode(): Int
     fun saveLastNotifiedUpdateVersionCode(versionCode: Int)
+
+    fun getLastNotifiedReleaseKey(): String
+    fun saveLastNotifiedReleaseKey(releaseKey: String)
+
+    fun getDismissedUpdateVersion(): String?
+    fun saveDismissedUpdateVersion(versionName: String?)
 
     fun hasRegisteredDeviceInstall(): Boolean
     fun markDeviceInstallRegistered()
@@ -91,8 +101,8 @@ class WorkspacePreferencesStore(
     )
 
     override fun getLastTab(): StudioTab {
-        val raw = prefs.getString(KEY_LAST_TAB, StudioTab.CHAT.route)
-        return StudioTab.entries.firstOrNull { it.route == raw } ?: StudioTab.CHAT
+        val raw = prefs.getString(KEY_LAST_TAB, StudioTab.HOME.route)
+        return StudioTab.fromSavedRoute(raw)
     }
 
     override fun saveLastTab(tab: StudioTab) {
@@ -226,8 +236,15 @@ class WorkspacePreferencesStore(
         }
     }
 
+    override fun getAppTheme(): AppTheme =
+        AppTheme.fromWire(prefs.getString(KEY_APP_THEME, AppTheme.LIGHT.wireValue))
+
+    override fun saveAppTheme(theme: AppTheme) {
+        prefs.edit { putString(KEY_APP_THEME, theme.wireValue) }
+    }
+
     override fun getAppliedThemePreset(): AppThemePreset =
-        AppThemePreset.fromWire(prefs.getString(KEY_APPLIED_THEME_PRESET, AppThemePreset.EMERALD_AMOLED.wireValue))
+        AppThemePreset.fromWire(prefs.getString(KEY_APPLIED_THEME_PRESET, AppThemePreset.BRIGHT_SKY_FAMILY.wireValue))
 
     override fun saveAppliedThemePreset(preset: AppThemePreset) {
         prefs.edit { putString(KEY_APPLIED_THEME_PRESET, preset.wireValue) }
@@ -266,6 +283,23 @@ class WorkspacePreferencesStore(
         prefs.edit { putInt(KEY_LAST_NOTIFIED_UPDATE_CODE, versionCode) }
     }
 
+    override fun getLastNotifiedReleaseKey(): String =
+        prefs.getString(KEY_LAST_NOTIFIED_RELEASE_KEY, "").orEmpty()
+
+    override fun saveLastNotifiedReleaseKey(releaseKey: String) {
+        prefs.edit { putString(KEY_LAST_NOTIFIED_RELEASE_KEY, releaseKey.trim()) }
+    }
+
+    override fun getDismissedUpdateVersion(): String? =
+        prefs.getString(KEY_DISMISSED_UPDATE_VERSION, null)?.takeIf { it.isNotBlank() }
+
+    override fun saveDismissedUpdateVersion(versionName: String?) {
+        prefs.edit {
+            if (versionName.isNullOrBlank()) remove(KEY_DISMISSED_UPDATE_VERSION)
+            else putString(KEY_DISMISSED_UPDATE_VERSION, versionName.trim())
+        }
+    }
+
     override fun hasRegisteredDeviceInstall(): Boolean =
         prefs.getBoolean(KEY_DEVICE_INSTALL_REGISTERED, false)
 
@@ -301,12 +335,15 @@ class WorkspacePreferencesStore(
         private const val KEY_APPLIED_CLOUD_VERSION_NAME = "applied_cloud_version_name"
         private const val KEY_APPLIED_CLOUD_VERSION_CODE = "applied_cloud_version_code"
         private const val KEY_APPLIED_CLOUD_UPDATED_AT_MS = "applied_cloud_updated_at_ms"
-        private const val KEY_APPLIED_THEME_PRESET = "applied_theme_preset"
+        private const val KEY_APP_THEME = "app_theme_mode"
+        private const val KEY_APPLIED_THEME_PRESET = "applied_theme_preset_v3"
         private const val KEY_BUNDLE_UNLIMITED_AI = "bundle_unlimited_ai"
         private const val KEY_BUNDLE_ULTRA_4K = "bundle_ultra_4k"
         private const val KEY_BUNDLE_PROMPT_ENHANCER = "bundle_prompt_enhancer"
         private const val KEY_BUNDLE_MULTI_AI_CHAT = "bundle_multi_ai_chat"
         private const val KEY_LAST_NOTIFIED_UPDATE_CODE = "last_notified_update_version_code"
+        private const val KEY_LAST_NOTIFIED_RELEASE_KEY = "last_notified_release_key"
+        private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
         private const val KEY_DEVICE_INSTALL_REGISTERED = "device_install_registered"
         private const val KEY_DEVICE_INSTALL_ID = "device_install_id"
     }

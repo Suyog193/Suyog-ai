@@ -21,8 +21,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -31,6 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 private const val TAG = "MultiEngineChatService"
 private const val CONNECT_TIMEOUT_MS = 4_000
 private const val READ_TIMEOUT_MS = 8_000
+private const val STREAM_READ_TIMEOUT_MS = 35_000
 private const val FAST_GATEWAY_TIMEOUT_MS = 6_500L
 private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB cap for JSON/text responses
 
@@ -47,6 +50,14 @@ class MultiEngineChatService(
     private val geminiService: GeminiAiService
 ) {
 
+    init {
+        // Reuse persistent HTTP/1.1 & TLS keep-alive connections across AI gateway calls
+        runCatching {
+            System.setProperty("http.keepAlive", "true")
+            System.setProperty("http.maxConnections", "16")
+        }
+    }
+
     private fun configuredKey(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || trimmed.endsWith("_DEFAULT_VALUE")) return null
@@ -54,10 +65,37 @@ class MultiEngineChatService(
     }
 
     private val openAiKey: String? get() = configuredKey(BuildConfig.OPENAI_API_KEY)
+    private val customChatServerUrl: String?
+        get() = configuredKey(BuildConfig.CUSTOM_CHAT_SERVER_URL)?.takeIf { isSafePublicHttpsUrl(it) }
     private val anthropicKey: String? get() = configuredKey(BuildConfig.ANTHROPIC_API_KEY)
     private val blackboxKey: String? get() = configuredKey(BuildConfig.BLACKBOX_API_KEY)
+    private val emergentKey: String? get() = configuredKey(BuildConfig.EMERGENT_API_KEY)
+    private val emergentBaseUrl: String?
+        get() = configuredKey(BuildConfig.EMERGENT_API_BASE_URL)?.takeIf { isSafePublicHttpsUrl(it) }
     private val openRouterKey: String? get() = configuredKey(BuildConfig.OPENROUTER_API_KEY)
     private val pollinationsKey: String? get() = configuredKey(BuildConfig.POLLINATIONS_API_KEY)
+
+    private fun isSafePublicHttpsUrl(rawUrl: String): Boolean {
+        return runCatching {
+            val parsed = URL(rawUrl)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+            val host = parsed.host.lowercase()
+            if (host.isBlank() ||
+                host == "localhost" ||
+                host.endsWith(".local") ||
+                host == "127.0.0.1" ||
+                host == "0.0.0.0" ||
+                host == "::1" ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
+                host.startsWith("169.254.") ||
+                Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\.").containsMatchIn(host)
+            ) {
+                return false
+            }
+            true
+        }.getOrDefault(false)
+    }
 
     private fun systemPromptFor(
         mode: ChatWorkspaceMode,
@@ -71,12 +109,12 @@ class MultiEngineChatService(
         }
         return when (mode) {
             ChatWorkspaceMode.PROMPT_LAB ->
-                "You are a master visual AI Prompt Director. Transform rough ideas into vivid, production-ready photo or video prompts with subject, framing, lighting, palette, lens, and atmosphere. $langNote"
+                "You are a master visual AI Prompt Director. Transform rough ideas into faithful, crisp photo or video prompts that keep 100% of the user's exact subject, action, and setting with clear framing, lighting, and atmosphere. $langNote"
             ChatWorkspaceMode.CHAT -> when (engine) {
                 ChatAiEngine.BLACKBOX ->
-                    "You are Blackbox Coding & Universal AI inside Suyog AI Studio. Answer EVERY question the user asks—coding, debugging, math, science, general knowledge, writing, tech, or daily help—with crisp, accurate, ready-to-use solutions and clean code blocks when relevant. $langNote"
+                    "You are Blackbox Coding & Universal AI inside Suyog AI Studio. Give the direct solution immediately with zero fluff, clean copy-pasteable code blocks, and concise explanations across coding, debugging, math, science, and daily help. $langNote"
                 else ->
-                    "You are Suyog AI Studio, a universal all-topic AI assistant. Answer EVERY question the user asks completely and accurately—general knowledge, coding, study, math, science, writing, business, daily life, tech help, or creative ideas. $langNote"
+                    "You are Suyog AI Studio, a fast, smart, warm, family-friendly universal AI assistant. Give a direct, helpful answer right in the first sentence with zero filler. Format clearly with short paragraphs or bullet points when helpful across study, coding, math, science, recipes, stories, writing, business, and daily life. $langNote"
             }
         }
     }
@@ -102,13 +140,16 @@ class MultiEngineChatService(
             )
         }
 
-        val liveWeb = if (mode == ChatWorkspaceMode.CHAT) {
-            runCatchingNonCancel { LiveWebSearchService.searchQuickContext(userPrompt) }
+        val forceGoogleSearch = engine == ChatAiEngine.GOOGLE_SEARCH
+        val liveWeb = if (forceGoogleSearch || (mode == ChatWorkspaceMode.CHAT && LiveWebSearchService.needsLiveWebLookup(userPrompt))) {
+            runCatchingNonCancel {
+                LiveWebSearchService.searchQuickContext(userPrompt, forceSearch = forceGoogleSearch)
+            }
         } else {
             null
         }
         val webContextBlock = liveWeb?.toPromptContextBlock()?.takeIf { it.isNotBlank() }
-        val webSuffix = if (webContextBlock != null) " · Live Web" else ""
+        val webSuffix = if (webContextBlock != null && !forceGoogleSearch) " · Live Web" else ""
         val baseSystemInstruction = systemPromptFor(mode, engine, preferredLanguage)
         val enrichedSystemInstruction = if (webContextBlock != null) {
             "$baseSystemInstruction\n\n$webContextBlock"
@@ -117,6 +158,21 @@ class MultiEngineChatService(
         }
 
         val rawResult = when (engine) {
+            ChatAiEngine.GOOGLE_SEARCH -> {
+                val res = geminiService.streamChatTurn(
+                    mode = mode,
+                    historyMessages = historyMessages,
+                    userPrompt = userPrompt,
+                    attachedImage = null,
+                    preferredLanguage = preferredLanguage,
+                    webContext = webContextBlock,
+                    onChunk = onChunk
+                )
+                val sourceHint = liveWeb?.sourceSummaryLabel()?.takeIf { it.isNotBlank() }
+                val label = if (sourceHint != null) "Google Search · $sourceHint" else "Google Search · Google AI"
+                res.copy(modelUsed = label)
+            }
+
             ChatAiEngine.GEMINI -> {
                 val res = geminiService.streamChatTurn(
                     mode = mode,
@@ -127,7 +183,7 @@ class MultiEngineChatService(
                     webContext = webContextBlock,
                     onChunk = onChunk
                 )
-                res.copy(modelUsed = "Gemini · ${res.modelUsed}")
+                res.copy(modelUsed = "Google AI Ultra · ${res.modelUsed}")
             }
 
             ChatAiEngine.CHATGPT -> {
@@ -156,6 +212,18 @@ class MultiEngineChatService(
 
             ChatAiEngine.BLACKBOX -> {
                 tryBlackboxCascade(
+                    systemInstruction = enrichedSystemInstruction,
+                    history = historyMessages,
+                    userPrompt = userPrompt,
+                    mode = mode,
+                    preferredLanguage = preferredLanguage,
+                    webContext = webContextBlock,
+                    onChunk = onChunk
+                )
+            }
+
+            ChatAiEngine.EMERGENT -> {
+                tryEmergentCascade(
                     systemInstruction = enrichedSystemInstruction,
                     history = historyMessages,
                     userPrompt = userPrompt,
@@ -207,34 +275,59 @@ class MultiEngineChatService(
         val lower = userPrompt.lowercase()
         val isCodingQuery = CODING_HINTS.any { it in lower }
 
-        // 1. If user explicitly configured Blackbox / OpenAI / Anthropic keys, prefer specialized engine
-        if (isCodingQuery && blackboxKey != null) {
+        // 1. If user configured flagship third-party keys (Blackbox, Emergent, OpenAI, Anthropic), use top variants
+        val activeBlackboxKey = blackboxKey
+        if (isCodingQuery && activeBlackboxKey != null) {
             runCatchingNonCancel {
-                callBlackboxApi(blackboxKey!!, systemInstruction, history, userPrompt)
+                callBlackboxApi(activeBlackboxKey, systemInstruction, history, userPrompt)
             }?.let { result ->
                 onChunk(result.text)
                 return result
             }
         }
-        if (openAiKey != null) {
+        val activeEmergentKey = emergentKey
+        val activeEmergentBaseUrl = emergentBaseUrl
+        if (isCodingQuery && activeEmergentKey != null && activeEmergentBaseUrl != null) {
             runCatchingNonCancel {
-                callOpenAiCompatible(
-                    endpoint = "https://api.openai.com/v1/chat/completions",
-                    apiKey = openAiKey,
-                    model = "gpt-4o-mini",
+                callEmergentApi(activeEmergentBaseUrl, activeEmergentKey, systemInstruction, history, userPrompt)
+            }?.let { result ->
+                onChunk(result.text)
+                return result
+            }
+        }
+        val activeCustomServer = customChatServerUrl
+        if (activeCustomServer != null) {
+            runCatchingNonCancel {
+                streamCustomExpressChatServer(
+                    baseOrEndpointUrl = activeCustomServer,
                     systemInstruction = systemInstruction,
                     history = history,
                     userPrompt = userPrompt,
-                    displayLabel = "ChatGPT · gpt-4o-mini"
+                    onChunk = onChunk
                 )
-            }?.let { result ->
-                onChunk(result.text)
-                return result
+            }?.let { return it }
+        }
+        val activeOpenAiKey = openAiKey
+        if (activeOpenAiKey != null) {
+            for (modelId in listOf("gpt-4.1", "gpt-5", "gpt-4o")) {
+                runCatchingNonCancel {
+                    streamOpenAiCompatible(
+                        endpoint = "https://api.openai.com/v1/chat/completions",
+                        apiKey = activeOpenAiKey,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "ChatGPT Ultra · $modelId",
+                        onChunk = onChunk
+                    )
+                }?.let { return it }
             }
         }
-        if (anthropicKey != null) {
+        val activeAnthropicKey = anthropicKey
+        if (activeAnthropicKey != null) {
             runCatchingNonCancel {
-                callAnthropicApi(anthropicKey!!, systemInstruction, history, userPrompt)
+                callAnthropicApi(activeAnthropicKey, systemInstruction, history, userPrompt)
             }?.let { result ->
                 onChunk(result.text)
                 return result
@@ -280,7 +373,7 @@ class MultiEngineChatService(
 
             val hedgeJob = launch {
                 // Wait briefly so fast Gemini streams win with zero wasted network calls
-                delay(1_800L)
+                delay(1_450L)
                 if (geminiStartedStreaming.get() || winnerChosen.get()) {
                     winnerChannel.trySend(null)
                     return@launch
@@ -344,47 +437,61 @@ class MultiEngineChatService(
         webContext: String?,
         onChunk: (String) -> Unit
     ): AiTextResult {
-        openAiKey?.let { key ->
+        customChatServerUrl?.let { serverUrl ->
             runCatchingNonCancel {
-                callOpenAiCompatible(
-                    endpoint = "https://api.openai.com/v1/chat/completions",
-                    apiKey = key,
-                    model = "gpt-4o-mini",
+                streamCustomExpressChatServer(
+                    baseOrEndpointUrl = serverUrl,
                     systemInstruction = systemInstruction,
                     history = history,
                     userPrompt = userPrompt,
-                    displayLabel = "ChatGPT · gpt-4o-mini"
+                    onChunk = onChunk
                 )
-            }?.let { res ->
-                onChunk(res.text)
-                return res
+            }?.let { return it }
+        }
+
+        openAiKey?.let { key ->
+            for (modelId in listOf("gpt-4.1", "gpt-5", "gpt-4o")) {
+                runCatchingNonCancel {
+                    streamOpenAiCompatible(
+                        endpoint = "https://api.openai.com/v1/chat/completions",
+                        apiKey = key,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "ChatGPT Ultra · $modelId",
+                        onChunk = onChunk
+                    )
+                }?.let { return it }
             }
         }
 
         openRouterKey?.let { key ->
-            runCatchingNonCancel {
-                callOpenAiCompatible(
-                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                    apiKey = key,
-                    model = "openai/gpt-4o-mini",
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    userPrompt = userPrompt,
-                    displayLabel = "ChatGPT · OpenRouter"
-                )
-            }?.let { res ->
-                onChunk(res.text)
-                return res
+            for (modelId in listOf("openai/gpt-5", "openai/gpt-4.1", "openai/gpt-4o")) {
+                runCatchingNonCancel {
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = key,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "ChatGPT Ultra · OpenRouter"
+                    )
+                }?.let { res ->
+                    onChunk(res.text)
+                    return res
+                }
             }
         }
 
-        // Keyless third-party OpenAI-compatible gateway -> fallback to Gemini if unreachable
+        // Keyless third-party OpenAI-compatible gateway -> fallback to Google AI flagship if unreachable
         return tryThirdPartyOpenCascade(
             systemInstruction = systemInstruction,
             history = history,
             userPrompt = userPrompt,
-            preferredModel = "openai",
-            labelPrefix = "ChatGPT · 3P Gateway",
+            preferredModel = "openai-large",
+            labelPrefix = "ChatGPT Ultra · 3P",
             mode = mode,
             preferredLanguage = preferredLanguage,
             webContext = webContext,
@@ -411,19 +518,21 @@ class MultiEngineChatService(
         }
 
         openRouterKey?.let { key ->
-            runCatchingNonCancel {
-                callOpenAiCompatible(
-                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                    apiKey = key,
-                    model = "anthropic/claude-3.5-haiku",
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    userPrompt = userPrompt,
-                    displayLabel = "Claude · OpenRouter"
-                )
-            }?.let { res ->
-                onChunk(res.text)
-                return res
+            for (modelId in listOf("anthropic/claude-opus-4", "anthropic/claude-sonnet-4")) {
+                runCatchingNonCancel {
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = key,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "Claude Opus · OpenRouter"
+                    )
+                }?.let { res ->
+                    onChunk(res.text)
+                    return res
+                }
             }
         }
 
@@ -432,7 +541,7 @@ class MultiEngineChatService(
             history = history,
             userPrompt = userPrompt,
             preferredModel = "claude-hybridspace",
-            labelPrefix = "Claude · 3P Gateway",
+            labelPrefix = "Claude Opus · 3P",
             mode = mode,
             preferredLanguage = preferredLanguage,
             webContext = webContext,
@@ -459,19 +568,21 @@ class MultiEngineChatService(
         }
 
         openRouterKey?.let { key ->
-            runCatchingNonCancel {
-                callOpenAiCompatible(
-                    endpoint = "https://openrouter.ai/api/v1/chat/completions",
-                    apiKey = key,
-                    model = "deepseek/deepseek-chat",
-                    systemInstruction = systemInstruction,
-                    history = history,
-                    userPrompt = userPrompt,
-                    displayLabel = "Blackbox · OpenRouter"
-                )
-            }?.let { res ->
-                onChunk(res.text)
-                return res
+            for (modelId in listOf("deepseek/deepseek-r1", "deepseek/deepseek-chat")) {
+                runCatchingNonCancel {
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = key,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "Blackbox Pro · OpenRouter"
+                    )
+                }?.let { res ->
+                    onChunk(res.text)
+                    return res
+                }
             }
         }
 
@@ -479,8 +590,60 @@ class MultiEngineChatService(
             systemInstruction = systemInstruction,
             history = history,
             userPrompt = userPrompt,
-            preferredModel = "mistral",
-            labelPrefix = "Blackbox · 3P Code AI",
+            preferredModel = "deepseek-reasoning",
+            labelPrefix = "Blackbox Pro · 3P",
+            mode = mode,
+            preferredLanguage = preferredLanguage,
+            webContext = webContext,
+            onChunk = onChunk
+        )
+    }
+
+    private suspend fun tryEmergentCascade(
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        mode: ChatWorkspaceMode,
+        preferredLanguage: AppLanguage,
+        webContext: String?,
+        onChunk: (String) -> Unit
+    ): AiTextResult {
+        val base = emergentBaseUrl
+        val key = emergentKey
+        if (base != null && key != null) {
+            runCatchingNonCancel {
+                callEmergentApi(base, key, systemInstruction, history, userPrompt)
+            }?.let { res ->
+                onChunk(res.text)
+                return res
+            }
+        }
+
+        openRouterKey?.let { routerKey ->
+            for (modelId in listOf("anthropic/claude-opus-4", "openai/gpt-5")) {
+                runCatchingNonCancel {
+                    callOpenAiCompatible(
+                        endpoint = "https://openrouter.ai/api/v1/chat/completions",
+                        apiKey = routerKey,
+                        model = modelId,
+                        systemInstruction = systemInstruction,
+                        history = history,
+                        userPrompt = userPrompt,
+                        displayLabel = "Emergent AI · OpenRouter"
+                    )
+                }?.let { res ->
+                    onChunk(res.text)
+                    return res
+                }
+            }
+        }
+
+        return tryThirdPartyOpenCascade(
+            systemInstruction = systemInstruction,
+            history = history,
+            userPrompt = userPrompt,
+            preferredModel = "openai-large",
+            labelPrefix = "Emergent AI",
             mode = mode,
             preferredLanguage = preferredLanguage,
             webContext = webContext,
@@ -574,6 +737,159 @@ class MultiEngineChatService(
         throw IllegalStateException("AI gateway busy. Please tap Send again or switch engine.")
     }
 
+    /**
+     * Streams live text/plain (or SSE/JSON) responses from a custom Express `/api/chat` backend:
+     *   POST /api/chat { "messages": [ { "role": "...", "content": "..." } ] }
+     */
+    private suspend fun streamCustomExpressChatServer(
+        baseOrEndpointUrl: String,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        onChunk: (String) -> Unit
+    ): AiTextResult = withContext(Dispatchers.IO) {
+        withTimeout(45_000L) {
+            val endpoint = resolveExpressChatEndpoint(baseOrEndpointUrl)
+            require(isSafePublicHttpsUrl(endpoint)) { "Custom chat server must use a public HTTPS URL." }
+            val body = JSONObject().put(
+                "messages",
+                buildChatMessagesJson(systemInstruction, history, userPrompt)
+            )
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = STREAM_READ_TIMEOUT_MS
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "text/plain, text/event-stream, application/json")
+                setRequestProperty("User-Agent", "SuyogAIStudio/${BuildConfig.VERSION_NAME}")
+            }
+            try {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("Custom AI server HTTP $code")
+                }
+                val contentType = conn.contentType.orEmpty().lowercase()
+                if (contentType.contains("application/json")) {
+                    val raw = readBoundedString(conn.inputStream)
+                    val text = parseOpenAiCompatibleText(raw)
+                        ?: runCatching { JSONObject(raw).optString("content").trim().ifBlank { JSONObject(raw).optString("text").trim() } }.getOrNull()
+                        ?: throw IllegalStateException("Empty JSON response from custom AI server")
+                    onChunk(text)
+                    return@withTimeout AiTextResult(text = text, modelUsed = "Custom AI Server · gpt-4.1")
+                }
+
+                val accumulated = StringBuilder()
+                val charBuf = CharArray(512)
+                var totalChars = 0
+                InputStreamReader(conn.inputStream, Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = reader.read(charBuf)
+                        if (count == -1) break
+                        totalChars += count
+                        if (totalChars > MAX_RESPONSE_BYTES / 2) {
+                            throw IllegalStateException("Streamed response exceeded size limit.")
+                        }
+                        accumulated.append(charBuf, 0, count)
+                        if (accumulated.isNotEmpty()) {
+                            onChunk(accumulated.toString())
+                        }
+                    }
+                }
+                val finalText = accumulated.toString().trim()
+                if (finalText.isEmpty() || finalText.startsWith("<!DOCTYPE", ignoreCase = true) || finalText.startsWith("<html", ignoreCase = true)) {
+                    throw IllegalStateException("Invalid response from custom AI server")
+                }
+                AiTextResult(text = finalText, modelUsed = "Custom AI Server · gpt-4.1")
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /**
+     * Streams token-by-token responses from OpenAI-compatible SSE endpoints (`stream: true`),
+     * with automatic fallback to standard JSON parsing if the server returns `application/json`.
+     */
+    private suspend fun streamOpenAiCompatible(
+        endpoint: String,
+        apiKey: String?,
+        model: String,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String,
+        displayLabel: String,
+        onChunk: (String) -> Unit
+    ): AiTextResult = withContext(Dispatchers.IO) {
+        withTimeout(45_000L) {
+            require(endpoint.startsWith("https://")) { "Only HTTPS endpoints are permitted." }
+            val body = JSONObject()
+                .put("model", model)
+                .put("messages", buildChatMessagesJson(systemInstruction, history, userPrompt))
+                .put("temperature", 0.6)
+                .put("max_tokens", 1024)
+                .put("stream", true)
+
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = STREAM_READ_TIMEOUT_MS
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "text/event-stream, application/json")
+                setRequestProperty("User-Agent", "SuyogAIStudio/${BuildConfig.VERSION_NAME}")
+                if (!apiKey.isNullOrBlank()) {
+                    setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+                if (endpoint.contains("openrouter.ai")) {
+                    setRequestProperty("X-Title", "Suyog AI Studio")
+                }
+            }
+            try {
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code from ${URL(endpoint).host}")
+                }
+                val contentType = conn.contentType.orEmpty().lowercase()
+                if (contentType.contains("application/json")) {
+                    val raw = readBoundedString(conn.inputStream)
+                    val parsed = parseOpenAiCompatibleText(raw)
+                        ?: throw IllegalStateException("Empty response from $displayLabel")
+                    onChunk(parsed)
+                    return@withTimeout AiTextResult(text = parsed, modelUsed = displayLabel)
+                }
+
+                val accumulated = StringBuilder()
+                var totalBytes = 0
+                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        totalBytes += line.length
+                        if (totalBytes > MAX_RESPONSE_BYTES) {
+                            throw IllegalStateException("Streamed response exceeded size limit.")
+                        }
+                        val delta = parseOpenAiSseDelta(line)
+                        if (!delta.isNullOrEmpty()) {
+                            accumulated.append(delta)
+                            onChunk(accumulated.toString())
+                        }
+                    }
+                }
+                val finalText = accumulated.toString().trim()
+                if (finalText.isEmpty()) {
+                    throw IllegalStateException("Empty SSE stream from $displayLabel")
+                }
+                AiTextResult(text = finalText, modelUsed = displayLabel)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     private suspend fun callOpenAiCompatible(
         endpoint: String,
         apiKey: String?,
@@ -584,19 +900,12 @@ class MultiEngineChatService(
         displayLabel: String
     ): AiTextResult = withContext(Dispatchers.IO) {
         withTimeout(9_000L) {
-            val messages = JSONArray().apply {
-                put(JSONObject().put("role", "system").put("content", systemInstruction))
-                history.takeLast(6).forEach { msg ->
-                    val role = if (msg.role == "model") "assistant" else "user"
-                    put(JSONObject().put("role", role).put("content", msg.text.take(1200)))
-                }
-                put(JSONObject().put("role", "user").put("content", userPrompt))
-            }
+            val messages = buildChatMessagesJson(systemInstruction, history, userPrompt)
             val body = JSONObject()
                 .put("model", model)
                 .put("messages", messages)
                 .put("temperature", 0.6)
-                .put("max_tokens", 700)
+                .put("max_tokens", 1024)
 
             val headers = buildMap {
                 put("Content-Type", "application/json")
@@ -623,45 +932,93 @@ class MultiEngineChatService(
         history: List<ChatMessage>,
         userPrompt: String
     ): AiTextResult = withContext(Dispatchers.IO) {
-        withTimeout(30_000L) {
+        withTimeout(32_000L) {
             val messages = JSONArray().apply {
                 history.takeLast(10).forEach { msg ->
                     val role = if (msg.role == "model") "assistant" else "user"
-                    put(JSONObject().put("role", role).put("content", msg.text.take(2000)))
+                    put(JSONObject().put("role", role).put("content", msg.text.take(2400)))
                 }
                 put(JSONObject().put("role", "user").put("content", userPrompt))
             }
-            val body = JSONObject()
-                .put("model", "claude-3-5-haiku-latest")
-                .put("max_tokens", 1400)
-                .put("system", systemInstruction)
-                .put("messages", messages)
+            var lastError: Exception? = null
+            for (claudeModel in listOf("claude-opus-4-20250514", "claude-sonnet-4-20250514")) {
+                try {
+                    val body = JSONObject()
+                        .put("model", claudeModel)
+                        .put("max_tokens", 2048)
+                        .put("system", systemInstruction)
+                        .put("messages", messages)
 
-            val raw = postJson(
-                endpoint = "https://api.anthropic.com/v1/messages",
-                jsonBody = body.toString(),
-                headers = mapOf(
-                    "Content-Type" to "application/json",
-                    "x-api-key" to apiKey,
-                    "anthropic-version" to "2023-06-01",
-                    "User-Agent" to "SuyogAIStudio/${BuildConfig.VERSION_NAME}"
-                )
-            )
-            val root = JSONObject(raw)
-            val contentArray = root.optJSONArray("content")
-            val text = buildString {
-                if (contentArray != null) {
-                    for (i in 0 until contentArray.length()) {
-                        val part = contentArray.optJSONObject(i)
-                        if (part?.optString("type") == "text") {
-                            append(part.optString("text"))
+                    val raw = postJson(
+                        endpoint = "https://api.anthropic.com/v1/messages",
+                        jsonBody = body.toString(),
+                        headers = mapOf(
+                            "Content-Type" to "application/json",
+                            "x-api-key" to apiKey,
+                            "anthropic-version" to "2023-06-01",
+                            "User-Agent" to "SuyogAIStudio/${BuildConfig.VERSION_NAME}"
+                        )
+                    )
+                    val root = JSONObject(raw)
+                    val contentArray = root.optJSONArray("content")
+                    val text = buildString {
+                        if (contentArray != null) {
+                            for (i in 0 until contentArray.length()) {
+                                val part = contentArray.optJSONObject(i)
+                                if (part?.optString("type") == "text") {
+                                    append(part.optString("text"))
+                                }
+                            }
                         }
+                    }.trim()
+                    if (text.isNotEmpty()) {
+                        val badge = if (claudeModel.contains("opus")) "Claude Opus 4" else "Claude Sonnet 4"
+                        return@withTimeout AiTextResult(text = text, modelUsed = badge)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
                 }
-            }.trim()
-            if (text.isEmpty()) throw IllegalStateException("Claude returned an empty response.")
-            AiTextResult(text = text, modelUsed = "Claude · claude-3.5-haiku")
+            }
+            throw (lastError ?: IllegalStateException("Claude returned an empty response."))
         }
+    }
+
+    private suspend fun callEmergentApi(
+        baseUrl: String,
+        apiKey: String,
+        systemInstruction: String,
+        history: List<ChatMessage>,
+        userPrompt: String
+    ): AiTextResult {
+        val cleanBase = baseUrl.trimEnd('/')
+        val endpoint = if (cleanBase.endsWith("/chat/completions")) {
+            cleanBase
+        } else if (cleanBase.endsWith("/v1")) {
+            "$cleanBase/chat/completions"
+        } else {
+            "$cleanBase/v1/chat/completions"
+        }
+        var lastError: Exception? = null
+        for (modelId in listOf("gpt-5", "claude-opus-4-20250514", "gpt-4.1")) {
+            try {
+                return callOpenAiCompatible(
+                    endpoint = endpoint,
+                    apiKey = apiKey,
+                    model = modelId,
+                    systemInstruction = systemInstruction,
+                    history = history,
+                    userPrompt = userPrompt,
+                    displayLabel = "Emergent AI · $modelId"
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw (lastError ?: IllegalStateException("Emergent AI endpoint returned an empty response."))
     }
 
     private suspend fun callBlackboxApi(
@@ -675,13 +1032,14 @@ class MultiEngineChatService(
                 put(JSONObject().put("role", "system").put("content", systemInstruction))
                 history.takeLast(8).forEach { msg ->
                     val role = if (msg.role == "model") "assistant" else "user"
-                    put(JSONObject().put("role", role).put("content", msg.text.take(1800)))
+                    put(JSONObject().put("role", role).put("content", msg.text.take(2000)))
                 }
                 put(JSONObject().put("role", "user").put("content", userPrompt))
             }
             val body = JSONObject()
+                .put("model", "blackboxai-pro")
                 .put("messages", messages)
-                .put("max_tokens", 1400)
+                .put("max_tokens", 2048)
 
             val raw = postJson(
                 endpoint = "https://api.blackbox.ai/api/chat",
@@ -877,6 +1235,89 @@ class MultiEngineChatService(
             "code", "kotlin", "java", "python", "javascript", "html", "css", "sql",
             "bug", "error", "fix", "algorithm", "function", "script", "react", "android", "api"
         )
+
+        fun buildChatMessagesList(
+            systemInstruction: String,
+            history: List<ChatMessage>,
+            userPrompt: String
+        ): List<Pair<String, String>> = buildList {
+            if (systemInstruction.isNotBlank()) {
+                add("system" to systemInstruction)
+            }
+            history.takeLast(6).forEach { msg ->
+                val role = if (msg.role == "model") "assistant" else "user"
+                add(role to msg.text.take(1200))
+            }
+            add("user" to userPrompt)
+        }
+
+        fun buildChatMessagesJson(
+            systemInstruction: String,
+            history: List<ChatMessage>,
+            userPrompt: String
+        ): JSONArray = JSONArray().apply {
+            buildChatMessagesList(systemInstruction, history, userPrompt).forEach { (role, content) ->
+                put(JSONObject().put("role", role).put("content", content))
+            }
+        }
+
+        fun resolveExpressChatEndpoint(baseOrEndpointUrl: String): String {
+            val clean = baseOrEndpointUrl.trim().trimEnd('/')
+            return if (clean.endsWith("/api/chat", ignoreCase = true)) {
+                clean
+            } else {
+                "$clean/api/chat"
+            }
+        }
+
+        fun parseOpenAiSseDelta(rawLine: String): String? {
+            val trimmed = rawLine.trim()
+            if (!trimmed.startsWith("data:")) return null
+            val payload = trimmed.removePrefix("data:").trim()
+            if (payload.isEmpty() || payload == "[DONE]") return null
+            val deltaIdx = payload.indexOf("\"delta\"")
+            if (deltaIdx < 0) return null
+            val contentKeyIdx = payload.indexOf("\"content\"", startIndex = deltaIdx)
+            if (contentKeyIdx < 0) return null
+            val colonIdx = payload.indexOf(':', startIndex = contentKeyIdx + 9)
+            if (colonIdx < 0) return null
+            var i = colonIdx + 1
+            while (i < payload.length && payload[i].isWhitespace()) i++
+            if (i >= payload.length || payload[i] != '"') return null
+            i++ // skip opening quote
+            val sb = StringBuilder()
+            while (i < payload.length) {
+                val ch = payload[i]
+                if (ch == '"') {
+                    return sb.toString().takeIf { it.isNotEmpty() }
+                }
+                if (ch == '\\' && i + 1 < payload.length) {
+                    i++
+                    when (val esc = payload[i]) {
+                        '"' -> sb.append('"')
+                        '\\' -> sb.append('\\')
+                        '/' -> sb.append('/')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'u' -> {
+                            if (i + 4 < payload.length) {
+                                val hex = payload.substring(i + 1, i + 5)
+                                hex.toIntOrNull(16)?.let { sb.append(it.toChar()) }
+                                i += 4
+                            }
+                        }
+                        else -> sb.append(esc)
+                    }
+                } else {
+                    sb.append(ch)
+                }
+                i++
+            }
+            return null
+        }
 
         fun parseOpenAiCompatibleText(rawJson: String): String? {
             val trimmed = rawJson.trim()

@@ -9,18 +9,24 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.util.Base64
 import android.util.Log
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
 import com.example.BuildConfig
 import com.example.data.model.AppLanguage
 import com.example.data.model.AspectRatioOption
+import com.example.data.model.BgmMood
 import com.example.data.model.CameraMotion
 import com.example.data.model.CreativeFreedomLevel
 import com.example.data.model.ImageResolutionOption
 import com.example.data.model.PromptTarget
+import com.example.data.model.SceneDialogueLine
 import com.example.data.model.SmartReferenceAnalysis
 import com.example.data.model.StoryboardScene
 import com.example.data.model.ThirdPartyImageEngine
 import com.example.data.model.VideoStoryboard
 import com.example.data.model.VisualReferenceItem
+import com.example.data.model.VoiceTone
 import com.example.data.research.VisualReferenceSearchService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +98,7 @@ class ThirdPartyMediaAiService {
         val (baseW, baseH) = if (fastVideoMode) {
             fastVideoFrameDimensionsFor(aspectRatio)
         } else {
-            fastStudioDimensionsFor(aspectRatio)
+            baseDimensionsFor(aspectRatio)
         }
         val (targetW, targetH) = if (fastVideoMode) {
             baseW to baseH
@@ -110,8 +116,33 @@ class ThirdPartyMediaAiService {
             }
         )
 
-        // Fast quality-aware parallel race when AUTO_UNLIMITED is selected (~3-5s turnaround)
-        if (engine == ThirdPartyImageEngine.AUTO_UNLIMITED) {
+        // 1. Prioritize Adobe Firefly Services API v3 Ultra whenever configured for ADOBE_FIREFLY_ULTRA or AUTO_UNLIMITED
+        if (engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA ||
+            (engine == ThirdPartyImageEngine.AUTO_UNLIMITED && !fastVideoMode)
+        ) {
+            try {
+                val firefly = AdobeFireflyService.generateImageOrNull(
+                    prompt = enrichedPrompt,
+                    aspectRatio = aspectRatio
+                )
+                if (firefly != null) {
+                    val polished = polishAndScaleBitmap(firefly.bitmap, targetW, targetH, applyClarity = false)
+                    return@withContext ThirdPartyImageResult(
+                        bitmap = polished,
+                        engineLabel = firefly.engineLabel
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Adobe Firefly v3 Ultra unavailable (${e.message}); falling back to FLUX/Turbo", e)
+            }
+        }
+
+        // Fast quality-aware parallel race when AUTO_UNLIMITED or ADOBE_FIREFLY_ULTRA fallback runs (~3-5s turnaround)
+        if (engine == ThirdPartyImageEngine.AUTO_UNLIMITED ||
+            engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA
+        ) {
             val raced = racePollinationsFluxAndTurbo(
                 prompt = enrichedPrompt,
                 width = baseW,
@@ -121,9 +152,14 @@ class ThirdPartyMediaAiService {
             )
             if (raced != null) {
                 val polished = polishAndScaleBitmap(raced.bitmap, targetW, targetH, applyClarity = !fastVideoMode)
+                val label = if (engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA && !AdobeFireflyService.isConfigured) {
+                    "${raced.engineLabel} · Firefly Fallback"
+                } else {
+                    raced.engineLabel
+                }
                 return@withContext ThirdPartyImageResult(
                     bitmap = polished,
-                    engineLabel = raced.engineLabel
+                    engineLabel = label
                 )
             }
             // Fallback to AI Horde if both Pollinations endpoints are temporarily busy
@@ -138,6 +174,12 @@ class ThirdPartyMediaAiService {
         }
 
         val providerOrder = when (engine) {
+            ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> listOf(
+                ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
+                ThirdPartyImageEngine.POLLINATIONS_FLUX,
+                ThirdPartyImageEngine.POLLINATIONS_TURBO,
+                ThirdPartyImageEngine.AI_HORDE_SDXL
+            )
             ThirdPartyImageEngine.POLLINATIONS_FLUX -> listOf(
                 ThirdPartyImageEngine.POLLINATIONS_FLUX,
                 ThirdPartyImageEngine.POLLINATIONS_TURBO,
@@ -165,6 +207,11 @@ class ThirdPartyMediaAiService {
             currentCoroutineContext().ensureActive()
             try {
                 val rawResult = when (candidate) {
+                    ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA ->
+                        AdobeFireflyService.generateImageOrNull(
+                            prompt = enrichedPrompt,
+                            aspectRatio = aspectRatio
+                        ) ?: throw IllegalStateException("Adobe Firefly credentials not configured.")
                     ThirdPartyImageEngine.POLLINATIONS_FLUX ->
                         fetchPollinationsImage(
                             prompt = enrichedPrompt,
@@ -172,7 +219,7 @@ class ThirdPartyMediaAiService {
                             width = baseW,
                             height = baseH,
                             seed = seed,
-                            label = "Pollinations FLUX Pro (3P)",
+                            label = "Pollinations FLUX Pro",
                             timeoutMs = if (fastVideoMode) 7_500L else 9_500L
                         )
                     ThirdPartyImageEngine.POLLINATIONS_TURBO ->
@@ -182,7 +229,7 @@ class ThirdPartyMediaAiService {
                             width = baseW,
                             height = baseH,
                             seed = seed,
-                            label = "Pollinations Turbo HD (3P)",
+                            label = "Pollinations Turbo HD",
                             timeoutMs = if (fastVideoMode) 6_800L else 8_500L
                         )
                     ThirdPartyImageEngine.AI_HORDE_SDXL,
@@ -719,7 +766,7 @@ class ThirdPartyMediaAiService {
         if (!applyClarity && !needsScale) return source
 
         fun renderToSize(destW: Int, destH: Int): Bitmap {
-            val graded = Bitmap.createBitmap(destW, destH, Bitmap.Config.ARGB_8888)
+            val graded = createBitmap(destW, destH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(graded)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
             if (applyClarity) {
@@ -773,7 +820,7 @@ class ThirdPartyMediaAiService {
 
     private fun describeDominantTone(bitmap: Bitmap): String {
         val sample = try {
-            Bitmap.createScaledBitmap(bitmap, 16, 16, true)
+            bitmap.scale(16, 16)
         } catch (_: Exception) {
             return "balanced studio lighting"
         }
@@ -783,7 +830,7 @@ class ThirdPartyMediaAiService {
         val count = sample.width * sample.height
         for (y in 0 until sample.height) {
             for (x in 0 until sample.width) {
-                val px = sample.getPixel(x, y)
+                val px = sample[x, y]
                 rSum += Color.red(px)
                 gSum += Color.green(px)
                 bSum += Color.blue(px)
@@ -839,10 +886,10 @@ class ThirdPartyMediaAiService {
 
         fun buildStudioPhotoPrompt(rawPrompt: String, referenceCues: String? = null): String {
             val clean = rawPrompt.trim()
-            val qualityBoost = "masterpiece, razor-sharp focus, rich natural lighting, crisp 8k textures, vivid balanced color grade, clean composition, no watermark, no text artifacts"
+            val qualityBoost = "authentic likeness, ultra-crisp micro-detail, natural cinematic lighting, rich realistic textures, sharp focus, clean composition, no watermark, no random text"
             return buildString {
                 append(clean)
-                if (!clean.contains("masterpiece", ignoreCase = true) && !clean.contains("8k", ignoreCase = true)) {
+                if (!clean.contains("sharp focus", ignoreCase = true) && !clean.contains("high detail", ignoreCase = true)) {
                     append(", ")
                     append(qualityBoost)
                 }
@@ -850,7 +897,7 @@ class ThirdPartyMediaAiService {
                     append(". ")
                     append(referenceCues)
                 }
-            }.take(650)
+            }.take(820)
         }
 
         fun targetDimensionsFor(
@@ -906,39 +953,72 @@ class ThirdPartyMediaAiService {
             sceneCount: Int,
             secondsPerScene: Int,
             preferredLanguage: AppLanguage,
-            paletteHint: String = "cinematic contrast"
+            paletteHint: String = "natural balanced lighting"
         ): VideoStoryboard {
-            val clean = concept.trim().ifBlank { "Cinematic visual story" }
+            val clean = concept.trim().ifBlank { "Visual story" }
+            val styleSuffix = if (stylePreset.isNotBlank()) ", $stylePreset style" else ""
+            val inferredMood = BgmMood.inferFromText("$clean $stylePreset")
             val shotTemplates = listOf(
-                Triple("Establishing World", "Wide establishing cinematic shot revealing $clean, sweeping atmosphere, $stylePreset style, $paletteHint", CameraMotion.ZOOM_IN),
-                Triple("Hero Focus", "Medium hero shot closely focusing on the main subject of $clean, dramatic rim light, $stylePreset aesthetic", CameraMotion.PAN_RIGHT),
-                Triple("Dynamic Action", "Low-angle dynamic action shot capturing motion and energy in $clean, crisp detail, $stylePreset look", CameraMotion.ZOOM_OUT),
-                Triple("Intimate Detail", "Close-up cinematic detail shot highlighting textures, reflections, and emotion in $clean, $paletteHint", CameraMotion.PAN_LEFT),
-                Triple("Dramatic Turn", "Over-the-shoulder perspective shifting into a bold dramatic moment of $clean, glowing depth of field", CameraMotion.ZOOM_IN),
-                Triple("Grand Reveal", "High-angle panoramic reveal expanding the full environment of $clean, epic lighting, $stylePreset finish", CameraMotion.ZOOM_OUT)
+                Triple("Opening View", "$clean, wide establishing shot$styleSuffix", CameraMotion.ZOOM_IN),
+                Triple("Main Focus", "$clean, clear medium shot focusing directly on the main subject$styleSuffix", CameraMotion.PAN_RIGHT),
+                Triple("In Motion", "$clean, dynamic action angle showing movement$styleSuffix", CameraMotion.ZOOM_OUT),
+                Triple("Close Detail", "$clean, crisp close-up view highlighting fine details$styleSuffix", CameraMotion.PAN_LEFT),
+                Triple("Side Angle", "$clean, natural side-angle perspective in the same setting$styleSuffix", CameraMotion.ZOOM_IN),
+                Triple("Closing Shot", "$clean, full scenic view wrapping up the scene$styleSuffix", CameraMotion.ZOOM_OUT)
             )
             val scenes = (0 until sceneCount).map { idx ->
                 val template = shotTemplates[idx % shotTemplates.size]
-                val caption = if (preferredLanguage == AppLanguage.HINDI) {
-                    "सीन ${idx + 1}: ${clean.take(42)}"
+                val actionDesc = if (preferredLanguage == AppLanguage.HINDI) {
+                    "शॉट ${idx + 1}: ${template.first} में ${clean.take(56)} का दृश्य आगे बढ़ रहा है।"
                 } else {
-                    "${template.first} — ${clean.take(40)}"
+                    "Shot ${idx + 1}: ${template.first} showcasing ${clean.take(56)} in motion."
                 }
+                val speaker = if (idx % 2 == 0) "Subject 1" else "Subject 2"
+                val spokenTo = if (idx % 2 == 0) "Subject 2" else "Subject 1"
+                val voiceTone = if (idx % 2 == 0) VoiceTone.DEEP_MALE else VoiceTone.WARM_FEMALE
+                val dialogueText = if (preferredLanguage == AppLanguage.HINDI) {
+                    when (idx % 3) {
+                        0 -> "देखो, ${clean.take(36)} कितना कमाल का लग रहा है!"
+                        1 -> "हाँ बिल्कुल, यह पल सच में यादगार है।"
+                        else -> "चलो इस कहानी को आगे बढ़ाते हैं!"
+                    }
+                } else {
+                    when (idx % 3) {
+                        0 -> "Look closely — ${clean.take(36)} is coming alive right here!"
+                        1 -> "Yes, every detail in this moment feels extraordinary."
+                        else -> "Let's see how this story unfolds next."
+                    }
+                }
+                val caption = "$speaker → $spokenTo: \"$dialogueText\""
                 StoryboardScene(
                     sceneNumber = idx + 1,
                     title = "${template.first} #${idx + 1}",
-                    visualPrompt = "${template.second}. Sharp cinematic frame ${idx + 1} of $sceneCount.",
+                    visualPrompt = "${template.second}, $paletteHint, exact subject matching prompt.",
                     caption = caption,
                     cameraMotion = template.third,
-                    durationSeconds = secondsPerScene
+                    durationSeconds = secondsPerScene,
+                    sceneAction = actionDesc,
+                    dialogueLines = listOf(
+                        SceneDialogueLine(
+                            speaker = speaker,
+                            spokenTo = spokenTo,
+                            line = dialogueText,
+                            voiceTone = voiceTone
+                        )
+                    ),
+                    bgmMood = inferredMood,
+                    bgmCue = inferredMood.musicDescription
                 )
             }
             return VideoStoryboard(
                 title = clean.take(54),
-                styleSummary = "$stylePreset · $paletteHint · Unlimited 3P Video Engine",
+                styleSummary = "$stylePreset · Faithful Prompt Storyboard",
                 scenes = scenes,
-                characterBible = "Keep the exact subject, colors, and $stylePreset aesthetic from \"$clean\" consistent across all $sceneCount shots.",
-                visualStyleGuide = "$stylePreset lighting with $paletteHint and smooth camera pacing."
+                characterBible = "Keep the exact subject and setting from \"$clean\" consistent across all shots.",
+                visualStyleGuide = "$stylePreset style with $paletteHint.",
+                videoCategory = "$stylePreset · ${inferredMood.labelEn}",
+                storySummary = clean.take(140),
+                musicTheme = inferredMood.musicDescription
             )
         }
 

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "functions": {
+    "api/chat.js": {
+      "maxDuration": 60,
+      "memory": 512
+    },
+    "api/image.js": {
+      "maxDuration": 60,
+      "memory": 1024
+    },
+    "api/video.js": {
+      "maxDuration": 60,
+      "memory": 1024
+    },
+    "api/voice/chat.js": {
+      "maxDuration": 45,
+      "memory": 512
+    },
+    "api/voice/tts.js": {
+      "maxDuration": 45,
+      "memory": 512
+    },
+    "api/update/check.js": {
+      "maxDuration": 15,
+      "memory": 256
+    },
+    "api/update/download.js": {
+      "maxDuration": 15,
+      "memory": 256
+    },
+    "api/health.js": {
+      "maxDuration": 10,
+      "memory": 256
+    }
+  },
+  "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "Cache-Control", "value": "no-store, max-age=0" },
+        { "key": "Strict-Transport-Security", "value": "max-age=63072000; includeSubDomains; preload" }
+      ]
+    }
+  ]
+}

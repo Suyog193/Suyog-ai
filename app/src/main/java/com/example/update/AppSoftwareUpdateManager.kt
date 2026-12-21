@@ -166,7 +166,9 @@ class AppSoftwareUpdateManager(
     private val scope: CoroutineScope
 ) {
     private val appContext = context.applicationContext
-    private val appUpdateManager: AppUpdateManager = AppUpdateManagerFactory.create(appContext)
+    private val appUpdateManager: AppUpdateManager? = runCatching {
+        AppUpdateManagerFactory.create(appContext)
+    }.getOrNull()
     private val centralRepo = CentralUpdateRepository(appContext)
 
     private val _state = MutableStateFlow<SoftwareUpdateUiState>(
@@ -178,7 +180,7 @@ class AppSoftwareUpdateManager(
     )
     val state: StateFlow<SoftwareUpdateUiState> = _state.asStateFlow()
 
-    private val _dismissedOptionalVersion = MutableStateFlow<String?>(null)
+    private val _dismissedOptionalVersion = MutableStateFlow(workspaceStore.getDismissedUpdateVersion())
     val dismissedOptionalVersion: StateFlow<String?> = _dismissedOptionalVersion.asStateFlow()
 
     private val _adminActionBusy = MutableStateFlow(false)
@@ -208,6 +210,15 @@ class AppSoftwareUpdateManager(
 
     fun effectiveVersionCode(): Int {
         return maxOf(BuildConfig.VERSION_CODE, workspaceStore.getAppliedCloudVersionCode())
+    }
+
+    private fun markVersionAlreadyInstalledAndClearNotification(versionName: String, versionCode: Int) {
+        val effVer = versionName.ifBlank { effectiveVersionName() }
+        val effCode = maxOf(versionCode, effectiveVersionCode())
+        val updatedNotifiedCode = maxOf(workspaceStore.getLastNotifiedUpdateVersionCode(), effCode)
+        workspaceStore.saveLastNotifiedUpdateVersionCode(updatedNotifiedCode)
+        workspaceStore.saveLastNotifiedReleaseKey(SemVerComparator.releaseKey(effVer, effCode))
+        StudioNotificationHelper.cancelSoftwareUpdateNotification(appContext)
     }
 
     private val installListener = InstallStateUpdatedListener { installState ->
@@ -248,6 +259,9 @@ class AppSoftwareUpdateManager(
             InstallStatus.INSTALLED -> {
                 val now = System.currentTimeMillis()
                 workspaceStore.saveLastUpdateCheckEpochMs(now)
+                val installedVer = latestCentralConfig?.latestVersion?.takeIf { it.isNotBlank() } ?: effectiveVersionName()
+                val installedCode = maxOf(latestCentralConfig?.latestVersionCode ?: 0, effectiveVersionCode())
+                markVersionAlreadyInstalledAndClearNotification(installedVer, installedCode)
                 _state.value = SoftwareUpdateUiState.UpToDate(
                     currentVersionName = effectiveVersionName(),
                     currentVersionCode = effectiveVersionCode(),
@@ -293,7 +307,15 @@ class AppSoftwareUpdateManager(
         if (previousVersionCode != BuildConfig.VERSION_CODE) {
             workspaceStore.saveLastKnownVersionCode(BuildConfig.VERSION_CODE)
         }
-        appUpdateManager.registerListener(installListener)
+        // Ensure the currently installed version is never re-notified as an available update
+        val currentEffCode = effectiveVersionCode()
+        if (workspaceStore.getLastNotifiedUpdateVersionCode() < currentEffCode) {
+            workspaceStore.saveLastNotifiedUpdateVersionCode(currentEffCode)
+            workspaceStore.saveLastNotifiedReleaseKey(
+                SemVerComparator.releaseKey(effectiveVersionName(), currentEffCode)
+            )
+        }
+        runCatching { appUpdateManager?.registerListener(installListener) }
         startLiveCentralObserver()
         startPeriodicCheckLoop()
     }
@@ -337,6 +359,8 @@ class AppSoftwareUpdateManager(
 
     fun dismissOptionalUpdateNotification(versionName: String) {
         _dismissedOptionalVersion.value = versionName
+        workspaceStore.saveDismissedUpdateVersion(versionName)
+        StudioNotificationHelper.cancelSoftwareUpdateNotification(appContext)
     }
 
     fun checkForUpdates(isManualCheck: Boolean) {
@@ -360,20 +384,25 @@ class AppSoftwareUpdateManager(
                 latestCentralConfig = centralConfig
             }
 
-            // 2. Also query Google Play In-App Updates API when available
+            // 2. Also query Google Play In-App Updates API when available (optional on older/non-Play devices)
             var playInfo: AppUpdateInfo? = null
             var playNonStoreInstall = false
             var playError: Throwable? = null
-            try {
-                playInfo = appUpdateManager.appUpdateInfo.await()
-            } catch (err: Exception) {
-                val installCode = (err as? InstallException)?.errorCode
-                playNonStoreInstall = installCode == InstallErrorCode.ERROR_APP_NOT_OWNED ||
-                    installCode == InstallErrorCode.ERROR_PLAY_STORE_NOT_FOUND ||
-                    installCode == InstallErrorCode.ERROR_API_NOT_AVAILABLE ||
-                    installCode == InstallErrorCode.ERROR_INVALID_REQUEST
-                if (!playNonStoreInstall) {
-                    playError = err
+            val playMgr = appUpdateManager
+            if (playMgr == null) {
+                playNonStoreInstall = true
+            } else {
+                try {
+                    playInfo = playMgr.appUpdateInfo.await()
+                } catch (err: Exception) {
+                    val installCode = (err as? InstallException)?.errorCode
+                    playNonStoreInstall = installCode == InstallErrorCode.ERROR_APP_NOT_OWNED ||
+                        installCode == InstallErrorCode.ERROR_PLAY_STORE_NOT_FOUND ||
+                        installCode == InstallErrorCode.ERROR_API_NOT_AVAILABLE ||
+                        installCode == InstallErrorCode.ERROR_INVALID_REQUEST
+                    if (!playNonStoreInstall) {
+                        playError = err
+                    }
                 }
             }
 
@@ -414,7 +443,8 @@ class AppSoftwareUpdateManager(
                 )
             }
 
-            val playHasUpdate = playInfo?.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
+            val playHasUpdate = playInfo?.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE &&
+                playInfo.availableVersionCode() > effCode
 
             when {
                 centralConfig != null && centralEval?.isNewerAvailable == true -> {
@@ -567,7 +597,8 @@ class AppSoftwareUpdateManager(
     ): Boolean {
         val available = _state.value as? SoftwareUpdateUiState.UpdateAvailable ?: return false
         val info = available.appUpdateInfo
-        if (info != null) {
+        val playMgr = appUpdateManager
+        if (info != null && playMgr != null) {
             val preferredType = when {
                 available.isMandatoryUpdate && available.isImmediateAllowed -> AppUpdateType.IMMEDIATE
                 available.isFlexibleAllowed -> AppUpdateType.FLEXIBLE
@@ -576,7 +607,7 @@ class AppSoftwareUpdateManager(
             }
             if (preferredType != null) {
                 val started = try {
-                    appUpdateManager.startUpdateFlowForResult(
+                    playMgr.startUpdateFlowForResult(
                         info,
                         launcher,
                         AppUpdateOptions.newBuilder(preferredType).build()
@@ -596,6 +627,7 @@ class AppSoftwareUpdateManager(
     }
 
     private fun startInAppCloudDownload(available: SoftwareUpdateUiState.UpdateAvailable) {
+        StudioNotificationHelper.cancelSoftwareUpdateNotification(appContext)
         inAppUpdateJob?.cancel()
         inAppUpdateJob = scope.launch {
             try {
@@ -612,19 +644,34 @@ class AppSoftwareUpdateManager(
                     centralConfig = available.centralConfig
                 )
 
-                // Genuine server fetch to verify release manifest & checksum/schema live from Firestore
+                // Genuine server fetch to verify release manifest & schema live from Firestore
                 val freshResult = centralRepo.fetchCentralConfig(forceServer = true)
-                val verifiedConfig = freshResult.getOrNull() ?: available.centralConfig
-                if (freshResult.isFailure && verifiedConfig == null) {
+                val verifiedConfig = freshResult.getOrNull()
+                if (freshResult.isFailure || verifiedConfig == null) {
                     _state.value = SoftwareUpdateUiState.Error(
-                        message = "Could not download update from Suyog Update Server. Check your internet and try again.",
+                        message = "Could not verify the update with Suyog Update Server. Check your internet connection and try again.",
                         lastCheckedEpochMs = System.currentTimeMillis(),
                         centralConfig = latestCentralConfig
                     )
                     return@launch
                 }
-                if (verifiedConfig != null) {
-                    latestCentralConfig = verifiedConfig
+                latestCentralConfig = verifiedConfig
+                val freshEval = SemVerComparator.evaluate(
+                    installedVersion = effectiveVersionName(),
+                    installedVersionCode = effectiveVersionCode(),
+                    config = verifiedConfig
+                )
+                if (!freshEval.isNewerAvailable) {
+                    val now = System.currentTimeMillis()
+                    _state.value = SoftwareUpdateUiState.UpToDate(
+                        currentVersionName = effectiveVersionName(),
+                        currentVersionCode = effectiveVersionCode(),
+                        lastCheckedEpochMs = now,
+                        lastUpdatedEpochMs = workspaceStore.getAppliedCloudUpdatedAtMs(),
+                        isDirectBuildChannel = true,
+                        centralConfig = verifiedConfig
+                    )
+                    return@launch
                 }
 
                 val steps = listOf(
@@ -640,8 +687,8 @@ class AppSoftwareUpdateManager(
                         stageTitleEn = en,
                         stageTitleHi = hi,
                         isPlayStoreFlow = false,
-                        targetVersionName = verifiedConfig?.latestVersion ?: targetVer,
-                        targetVersionCode = verifiedConfig?.latestVersionCode ?: targetCode,
+                        targetVersionName = verifiedConfig.latestVersion,
+                        targetVersionCode = verifiedConfig.latestVersionCode,
                         centralConfig = verifiedConfig
                     )
                 }
@@ -649,11 +696,11 @@ class AppSoftwareUpdateManager(
                 delay(250L)
                 _state.value = SoftwareUpdateUiState.ReadyToInstall(
                     isPlayStoreFlow = false,
-                    targetVersionName = verifiedConfig?.latestVersion ?: targetVer,
-                    targetVersionCode = verifiedConfig?.latestVersionCode ?: targetCode,
-                    releaseDate = verifiedConfig?.releaseDate ?: available.releaseDate,
-                    releaseNotes = verifiedConfig?.releaseNotes ?: available.releaseNotes,
-                    bugFixes = verifiedConfig?.bugFixes ?: available.bugFixes,
+                    targetVersionName = verifiedConfig.latestVersion,
+                    targetVersionCode = verifiedConfig.latestVersionCode,
+                    releaseDate = verifiedConfig.releaseDate.ifBlank { available.releaseDate },
+                    releaseNotes = verifiedConfig.releaseNotes.ifBlank { available.releaseNotes },
+                    bugFixes = verifiedConfig.bugFixes.ifBlank { available.bugFixes },
                     isMandatoryUpdate = available.isMandatoryUpdate,
                     centralConfig = verifiedConfig
                 )
@@ -680,7 +727,7 @@ class AppSoftwareUpdateManager(
         val ready = _state.value as? SoftwareUpdateUiState.ReadyToInstall ?: return
         if (ready.isPlayStoreFlow) {
             try {
-                appUpdateManager.completeUpdate()
+                appUpdateManager?.completeUpdate()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to complete Play downloaded update", e)
             }
@@ -690,8 +737,12 @@ class AppSoftwareUpdateManager(
         inAppUpdateJob?.cancel()
         inAppUpdateJob = scope.launch {
             try {
-                val targetVer = ready.targetVersionName.ifBlank { effectiveVersionName() }
-                val targetCode = ready.targetVersionCode.coerceAtLeast(effectiveVersionCode())
+                val targetVer = ready.targetVersionName.trim()
+                    .takeIf { SemVerComparator.isValidSemVer(it) }
+                    ?: effectiveVersionName()
+                val targetCode = ready.targetVersionCode.coerceAtLeast(
+                    maxOf(BuildConfig.VERSION_CODE, effectiveVersionCode())
+                )
 
                 val installSteps = listOf(
                     Triple(0.18f, "Preparing Suyog AI Studio v$targetVer…", "Suyog AI Studio v$targetVer तैयार हो रहा है…"),
@@ -723,7 +774,11 @@ class AppSoftwareUpdateManager(
                     _appliedRelease.value = bundle
                 }
                 workspaceStore.saveLastUpdateCheckEpochMs(now)
+                workspaceStore.saveDismissedUpdateVersion(null)
                 _dismissedOptionalVersion.value = null
+                // Lock this installed release as notified & cancel any system update notification immediately
+                markVersionAlreadyInstalledAndClearNotification(targetVer, targetCode)
+
                 val appliedThemeLabel = _appliedRelease.value.themePreset.labelEn
                 val appliedSmoothLabel = _appliedRelease.value.smoothnessMode.labelEn
                 _justUpdatedNotice.value =
@@ -761,6 +816,7 @@ class AppSoftwareUpdateManager(
             val result = centralRepo.publishRelease(request, latestCentralConfig)
             result.onSuccess { published ->
                 latestCentralConfig = published
+                workspaceStore.saveDismissedUpdateVersion(null)
                 _dismissedOptionalVersion.value = null
                 // Sync the owner's own app immediately to the newly published release bundle
                 val now = System.currentTimeMillis()
@@ -770,6 +826,10 @@ class AppSoftwareUpdateManager(
                     versionName = published.latestVersion,
                     versionCode = published.latestVersionCode,
                     updatedAtMs = now
+                )
+                markVersionAlreadyInstalledAndClearNotification(
+                    versionName = published.latestVersion,
+                    versionCode = published.latestVersionCode
                 )
                 _appliedRelease.value = bundle
                 applyCentralConfigEvaluation(published, isManualCheck = false, playInfo = null)
@@ -793,8 +853,14 @@ class AppSoftwareUpdateManager(
             result.onSuccess { rolledBack ->
                 latestCentralConfig = rolledBack
                 _dismissedOptionalVersion.value = null
+                val now = System.currentTimeMillis()
                 val bundle = rolledBack.toAppliedReleaseBundle()
                 workspaceStore.saveAppliedReleaseBundle(bundle)
+                workspaceStore.saveAppliedCloudUpdate(
+                    versionName = rolledBack.latestVersion,
+                    versionCode = rolledBack.latestVersionCode,
+                    updatedAtMs = now
+                )
                 _appliedRelease.value = bundle
                 applyCentralConfigEvaluation(rolledBack, isManualCheck = false, playInfo = null)
             }
@@ -808,7 +874,7 @@ class AppSoftwareUpdateManager(
         periodicJob?.cancel()
         inAppUpdateJob?.cancel()
         try {
-            appUpdateManager.unregisterListener(installListener)
+            appUpdateManager?.unregisterListener(installListener)
         } catch (_: Exception) {
             // ignore
         }

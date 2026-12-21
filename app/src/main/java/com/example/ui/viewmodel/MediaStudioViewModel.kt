@@ -9,8 +9,25 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.AIOrchestrator
+import com.example.ai.AIType
 import com.example.core.FirestoreErrorHandler
+import com.example.data.ai.GeminiAiService
 import com.example.data.ai.ThirdPartyMediaAiService
+import com.example.data.ai.Veo3VideoApiService
+import com.example.data.ai.intelligence.AiGenerationRouter
+import com.example.data.ai.intelligence.ChatPerformanceOptimizer
+import com.example.data.ai.intelligence.GenerationJobRecord
+import com.example.data.ai.intelligence.GenerationJobStatus
+import com.example.data.ai.intelligence.GenerationJobType
+import com.example.data.ai.intelligence.ImageIntelligenceEngine
+import com.example.data.ai.intelligence.ImageIntelligenceRequest
+import com.example.data.ai.intelligence.PerformanceTelemetryTracker
+import com.example.data.ai.intelligence.PromptIntelligenceEngine
+import com.example.data.ai.intelligence.QualityCheckReport
+import com.example.data.ai.intelligence.StructuredPromptPlan
+import com.example.data.ai.intelligence.VideoIntelligenceEngine
+import com.example.data.model.ImageSpeedMode
 import com.example.data.local.GuestFeatureType
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.WorkspaceStateStorage
@@ -28,17 +45,20 @@ import com.example.data.model.StudioStylePresets
 import com.example.data.model.ThirdPartyImageEngine
 import com.example.data.model.ValidatedMediaInfo
 import com.example.data.model.VideoDurationTarget
+import com.example.data.model.VideoGenerationEngine
 import com.example.data.model.VideoQualityOption
 import com.example.data.model.VideoStoryboard
 import com.example.data.model.VisualReferenceItem
 import com.example.data.repository.StudioRepository
 import com.example.data.research.ReferenceSearchResult
 import com.example.data.research.VisualReferenceSearchService
+import com.example.media.LocalGalleryPhotoEditor
 import com.example.media.Mp4VideoEncoder
 import com.example.media.RenderSceneInput
 import com.example.media.StudioMediaExporter
 import com.example.media.VoiceoverTrackMuxer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -52,6 +72,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -81,7 +102,12 @@ sealed interface ImageGenUiState {
         val usedPrompt: String,
         val resolution: ImageResolutionOption,
         val validatedInfo: ValidatedMediaInfo? = null,
-        val engineLabel: String = "3P Unlimited"
+        val engineLabel: String = "3P Unlimited",
+        val qualityReport: QualityCheckReport? = null,
+        val jobRecord: GenerationJobRecord? = null,
+        val generationTimeMs: Long = 0L,
+        val googleReferenceTitle: String? = null,
+        val googleReferenceSummary: String? = null
     ) : ImageGenUiState
 
     data class Error(
@@ -109,10 +135,15 @@ sealed interface VideoPipelineUiState {
 
 data class ImageStudioUiModel(
     val prompt: String = "",
+    val negativePrompt: String = "",
+    val enhancedPlanPreview: StructuredPromptPlan? = null,
+    val qualityControlEnabled: Boolean = true,
+    val speedMode: ImageSpeedMode = ImageSpeedMode.BALANCED,
     val selectedAspectRatio: AspectRatioOption = AspectRatioOption.SQUARE_1_1,
     val selectedResolution: ImageResolutionOption = ImageResolutionOption.SIZE_1K,
     val selectedStyle: String = StudioStylePresets.imagePresets.first(),
-    val selectedEngine: ThirdPartyImageEngine = ThirdPartyImageEngine.AUTO_UNLIMITED,
+    val selectedEngine: ThirdPartyImageEngine = ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
+    val googleReferenceSearchEnabled: Boolean = true,
     val smartResearchEnabled: Boolean = false,
     val referenceCount: Int = 4,
     val creativeFreedom: CreativeFreedomLevel = CreativeFreedomLevel.MEDIUM,
@@ -124,14 +155,24 @@ data class ImageStudioUiModel(
 
 data class VideoStudioUiModel(
     val concept: String = "",
+    val negativePrompt: String = "",
+    val enhancedPlanPreview: StructuredPromptPlan? = null,
+    val enhancingConcept: Boolean = false,
+    val activeVideoJob: GenerationJobRecord? = null,
     val selectedAspectRatio: AspectRatioOption = AspectRatioOption.LANDSCAPE_16_9,
     val selectedStyle: String = StudioStylePresets.videoPresets.first(),
+    val selectedVideoEngine: VideoGenerationEngine = VideoGenerationEngine.GOOGLE_FLOW,
     val selectedEngine: ThirdPartyImageEngine = ThirdPartyImageEngine.AUTO_UNLIMITED,
     val videoQuality: VideoQualityOption = VideoQualityOption.RES_1K,
     val durationTarget: VideoDurationTarget = VideoDurationTarget.FAST_9S,
     val sceneCount: Int = VideoDurationTarget.FAST_9S.sceneCount,
     val includeCaptions: Boolean = true,
-    val includeVoiceover: Boolean = false,
+    val includeVoiceover: Boolean = true,
+    val includeBgm: Boolean = true,
+    val googleReferenceSearchEnabled: Boolean = true,
+    val googleReferenceTitle: String? = null,
+    val googleReferenceSummary: String? = null,
+    val activeGoogleReference: com.example.data.research.GoogleSubjectReference? = null,
     val smartResearchEnabled: Boolean = false,
     val referenceCount: Int = 4,
     val creativeFreedom: CreativeFreedomLevel = CreativeFreedomLevel.MEDIUM,
@@ -148,9 +189,19 @@ class MediaStudioViewModel(
     private val repository: StudioRepository,
     private val thirdPartyMediaAi: ThirdPartyMediaAiService,
     private val workspaceStore: WorkspaceStateStorage,
+    private val geminiAiService: GeminiAiService = GeminiAiService(),
     private val isGuestMode: Boolean = false,
     private val guestQuotaManager: GuestQuotaManager? = null,
-    private val referenceSearchService: VisualReferenceSearchService = VisualReferenceSearchService()
+    private val referenceSearchService: VisualReferenceSearchService = VisualReferenceSearchService(),
+    private val promptIntelligenceEngine: PromptIntelligenceEngine = PromptIntelligenceEngine(),
+    private val imageIntelligenceEngine: ImageIntelligenceEngine = ImageIntelligenceEngine(
+        promptEngine = promptIntelligenceEngine,
+        mediaProvider = thirdPartyMediaAi
+    ),
+    private val videoIntelligenceEngine: VideoIntelligenceEngine = VideoIntelligenceEngine(
+        promptEngine = promptIntelligenceEngine
+    ),
+    private val aiOrchestrator: AIOrchestrator? = null
 ) : ViewModel() {
 
     private val _imageState = MutableStateFlow(
@@ -175,12 +226,27 @@ class MediaStudioViewModel(
 
     private var saveImageDraftJob: Job? = null
     private var saveVideoDraftJob: Job? = null
+    private var activeImageJob: Job? = null
+    private var activeAsyncQcJob: Job? = null
+    private var activeVideoJobCoroutine: Job? = null
+    private var inFlightVideoConcept: String? = null
+
+    fun updateImageSpeedMode(mode: ImageSpeedMode) {
+        _imageState.update { it.copy(speedMode = mode) }
+    }
 
     fun clearGuestLimitPrompt() {
         _guestLimitPromptFeature.value = null
     }
 
-    private fun checkGuestGate(@Suppress("UNUSED_PARAMETER") feature: GuestFeatureType): Boolean = true
+    private fun checkGuestGate(feature: GuestFeatureType): Boolean {
+        if (!isGuestMode || guestQuotaManager == null) return true
+        if (!guestQuotaManager.canUseFeatureInGuestMode()) {
+            _guestLimitPromptFeature.value = feature
+            return false
+        }
+        return true
+    }
 
     private fun recordGuestFeatureUse(feature: GuestFeatureType) {
         if (!isGuestMode || guestQuotaManager == null) return
@@ -305,6 +371,10 @@ class MediaStudioViewModel(
         _imageState.update { it.copy(selectedEngine = engine) }
     }
 
+    fun toggleGoogleReferenceSearch(enabled: Boolean) {
+        _imageState.update { it.copy(googleReferenceSearchEnabled = enabled) }
+    }
+
     fun togglePhotoSmartResearch(enabled: Boolean) {
         _imageState.update {
             it.copy(
@@ -378,6 +448,68 @@ class MediaStudioViewModel(
         }
     }
 
+    fun updateImageNegativePrompt(text: String) {
+        _imageState.update { it.copy(negativePrompt = text) }
+    }
+
+    fun updateVideoNegativePrompt(text: String) {
+        _videoState.update { it.copy(negativePrompt = text) }
+    }
+
+    fun toggleImageQualityControl(enabled: Boolean) {
+        _imageState.update { it.copy(qualityControlEnabled = enabled) }
+    }
+
+    fun applyStructuredChatImageSuggestion(
+        enhancedPrompt: String,
+        negativePrompt: String,
+        stylePreset: String
+    ) {
+        updateImagePrompt(enhancedPrompt)
+        _imageState.update {
+            it.copy(
+                negativePrompt = negativePrompt,
+                selectedStyle = stylePreset.takeIf { s -> s.isNotBlank() } ?: it.selectedStyle,
+                enhancedPlanPreview = null
+            )
+        }
+    }
+
+    fun applyStructuredChatVideoSuggestion(
+        enhancedPrompt: String,
+        negativePrompt: String,
+        stylePreset: String
+    ) {
+        updateVideoConcept(enhancedPrompt)
+        _videoState.update {
+            it.copy(
+                negativePrompt = negativePrompt,
+                selectedStyle = stylePreset.takeIf { s -> s.isNotBlank() } ?: it.selectedStyle,
+                enhancedPlanPreview = null
+            )
+        }
+    }
+
+    fun dismissImageEnhancedPreview() {
+        _imageState.update { it.copy(enhancedPlanPreview = null) }
+    }
+
+    fun dismissVideoEnhancedPreview() {
+        _videoState.update { it.copy(enhancedPlanPreview = null) }
+    }
+
+    fun applyImageEnhancedPreviewToPrompt() {
+        val plan = _imageState.value.enhancedPlanPreview ?: return
+        updateImagePrompt(plan.enhancedPrompt)
+        _imageState.update {
+            it.copy(
+                negativePrompt = plan.negativePrompt,
+                enhancedPlanPreview = plan
+            )
+        }
+        _feedbackMessage.value = "Enhanced prompt & negative exclusions applied."
+    }
+
     fun enhanceImagePrompt() {
         if (!checkGuestGate(GuestFeatureType.PHOTO)) return
         val current = _imageState.value
@@ -385,21 +517,65 @@ class MediaStudioViewModel(
         viewModelScope.launch {
             _imageState.update { it.copy(enhancingPrompt = true) }
             try {
-                val result = thirdPartyMediaAi.enhanceVisualPrompt(
+                val plan = imageIntelligenceEngine.previewEnhancedPlan(
                     rawPrompt = current.prompt,
                     stylePreset = current.selectedStyle,
                     aspectRatio = current.selectedAspectRatio,
-                    target = PromptTarget.PHOTO
+                    userNegativePrompt = current.negativePrompt
                 )
-                _imageState.update { it.copy(prompt = result.text, enhancingPrompt = false) }
-                workspaceStore.saveImagePromptDraft(result.text)
-                _feedbackMessage.value = "Prompt enhanced via 3P engine."
+                _imageState.update {
+                    it.copy(
+                        enhancedPlanPreview = plan,
+                        negativePrompt = if (it.negativePrompt.isBlank()) plan.negativePrompt else it.negativePrompt,
+                        enhancingPrompt = false
+                    )
+                }
+                _feedbackMessage.value = if (plan.hasContradiction) {
+                    "Clarification suggested: ${plan.clarificationQuestion}"
+                } else {
+                    "Smart Enhanced Prompt ready to preview (${plan.engineUsed})."
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Prompt enhancement failed", e)
+                Log.e(TAG, "Prompt intelligence preview failed", e)
                 _imageState.update { it.copy(enhancingPrompt = false) }
                 _feedbackMessage.value = e.localizedMessage ?: "Prompt enhancement failed."
+            }
+        }
+    }
+
+    fun enhanceVideoConceptPreview() {
+        if (!checkGuestGate(GuestFeatureType.VIDEO)) return
+        val current = _videoState.value
+        if (current.concept.isBlank() || current.enhancingConcept) return
+        viewModelScope.launch {
+            _videoState.update { it.copy(enhancingConcept = true) }
+            try {
+                val plan = videoIntelligenceEngine.previewEnhancedVideoPlan(
+                    rawConcept = current.concept,
+                    stylePreset = current.selectedStyle,
+                    aspectRatio = current.selectedAspectRatio,
+                    userNegativePrompt = current.negativePrompt
+                )
+                _videoState.update {
+                    it.copy(
+                        enhancedPlanPreview = plan,
+                        negativePrompt = if (it.negativePrompt.isBlank()) plan.negativePrompt else it.negativePrompt,
+                        enhancingConcept = false
+                    )
+                }
+                _feedbackMessage.value = if (plan.hasContradiction) {
+                    "Clarification suggested: ${plan.clarificationQuestion}"
+                } else {
+                    "Video Prompt Intelligence preview ready (${plan.engineUsed})."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Video prompt intelligence preview failed", e)
+                _videoState.update { it.copy(enhancingConcept = false) }
+                _feedbackMessage.value = e.localizedMessage ?: "Video prompt enhancement failed."
             }
         }
     }
@@ -416,79 +592,145 @@ class MediaStudioViewModel(
             _imageState.update { it.copy(genState = ImageGenUiState.Error("Enter a visual prompt first.")) }
             return
         }
+        if (!isRegenerate && !ChatPerformanceOptimizer.tryAcquireDedupToken("image", "$trimmed:${current.selectedEngine.wireValue}:${current.speedMode.wireValue}")) {
+            return
+        }
 
-        viewModelScope.launch {
+        activeAsyncQcJob?.cancel()
+        activeImageJob?.cancel()
+        activeImageJob = viewModelScope.launch {
+            val selectedRefBitmap = current.referenceBitmap
+            val isHindi = preferredLanguage == AppLanguage.HINDI
+
+            // PATH A: EXACT GALLERY PHOTO EDITING (NEVER replace the user's photo with a random generated image!)
+            if (selectedRefBitmap != null && !selectedRefBitmap.isRecycled) {
+                _imageState.update {
+                    it.copy(
+                        genState = ImageGenUiState.Loading(
+                            if (isHindi) "आपकी गैलरी फ़ोटो को सटीक एडिट किया जा रहा है…"
+                            else "Editing your exact gallery photo with Gemini AI…"
+                        )
+                    )
+                }
+                try {
+                    val (editedBitmap, engineLabel) = try {
+                        geminiAiService.editGalleryPhotoStrictly(
+                            referenceBitmap = selectedRefBitmap,
+                            editInstruction = trimmed,
+                            aspectRatio = current.selectedAspectRatio,
+                            resolution = current.selectedResolution
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (cloudErr: Exception) {
+                        Log.w(TAG, "Gemini photo edit failed (${cloudErr.javaClass.simpleName}); checking pixel-preserving local edit", cloudErr)
+                        val localFallback = withContext(Dispatchers.Default) {
+                            LocalGalleryPhotoEditor.tryLocalEdit(selectedRefBitmap, trimmed)
+                        }
+                        if (localFallback != null) {
+                            localFallback.bitmap to localFallback.label
+                        } else {
+                            throw cloudErr
+                        }
+                    }
+
+                    val cachedFile = StudioMediaExporter.saveBitmapToAppStorage(
+                        context = context,
+                        bitmap = editedBitmap,
+                        prefix = "suyog_edit"
+                    )
+                    val validated = StudioMediaExporter.validateImageFile(cachedFile)
+                        ?: throw IllegalStateException("Edited image file failed validation. Please retry.")
+
+                    _imageState.update {
+                        it.copy(
+                            genState = ImageGenUiState.Success(
+                                bitmap = editedBitmap,
+                                localFilePath = cachedFile.absolutePath,
+                                usedPrompt = trimmed,
+                                resolution = current.selectedResolution,
+                                validatedInfo = validated,
+                                engineLabel = engineLabel
+                            )
+                        )
+                    }
+
+                    repository.saveCreation(
+                        type = CreationType.IMAGE,
+                        title = trimmed.take(64),
+                        prompt = trimmed,
+                        enhancedPrompt = trimmed,
+                        aspectRatio = current.selectedAspectRatio,
+                        stylePreset = "Photo Edit · ${validated.resolutionLabel}",
+                        status = CreationStatus.READY,
+                        localFilePath = cachedFile.absolutePath,
+                        modelUsed = engineLabel
+                    ).onFailure { err ->
+                        _feedbackMessage.value = FirestoreErrorHandler.toUserMessage(err, "saving edited photo")
+                    }
+                    recordGuestFeatureUse(GuestFeatureType.PHOTO)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Gallery photo edit failed", e)
+                    val (cleanMsg, isQuota) = GeminiAiService.formatImageGenerationError(e, preferredLanguage)
+                    val editGuidance = if (isQuota) {
+                        if (isHindi) {
+                            "आपकी असली फ़ोटो में से ऑब्जेक्ट/सब्जेक्ट हटाने या कस्टम बदलाव करने के लिए Gemini Image AI (Firebase Blaze) ज़रूरी है — हम कभी नकली या दूसरी फ़ोटो नहीं देते। अभी आप 'सफ़ेद बैकग्राउंड', 'बैकग्राउंड ब्लर', 'स्टूडियो बैकग्राउंड' या 'HD क्लियर' तुरंत कर सकते हैं।"
+                        } else {
+                            "Removing specific subjects/objects or custom AI edits on your exact photo requires Gemini Image AI quota (Firebase Blaze) — we never replace your photo with an unrelated image. Meanwhile, Clean White BG, Blur BG, Studio Backdrop & HD Enhance work instantly on-device!"
+                        }
+                    } else {
+                        cleanMsg
+                    }
+                    _imageState.update {
+                        it.copy(
+                            genState = ImageGenUiState.Error(
+                                message = editGuidance,
+                                isQuotaError = isQuota
+                            )
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            // PATH B: NEW AI PHOTO GENERATION — MODULE 1 IMAGE INTELLIGENCE + MODULE 3 PROMPT ENGINE + MODULE 5 VISION QC
             _imageState.update {
                 it.copy(
                     genState = ImageGenUiState.Loading(
-                        if (current.smartResearchEnabled && current.referenceBitmap == null) {
-                            "Researching visual references & planning original artwork…"
-                        } else {
-                            "Generating original artwork…"
-                        }
+                        if (isHindi) "प्रॉम्प्ट, सब्जेक्ट और निगेटिव नियम समझे जा रहे हैं…"
+                        else "Analyzing subject, environment & constraints…"
                     )
                 )
             }
             try {
-                var analysis: SmartReferenceAnalysis? = null
-                if (current.smartResearchEnabled && current.referenceBitmap == null) {
-                    val expectedSig = buildSignature(
-                        trimmed,
-                        current.selectedStyle,
-                        current.creativeFreedom,
-                        current.referenceCount
-                    )
-                    val existingReady = current.researchState as? ReferenceResearchUiState.Ready
-                    analysis = if (existingReady != null && existingReady.promptSignature == expectedSig && existingReady.analysis != null) {
-                        existingReady.analysis
-                    } else {
-                        executeSmartReferenceResearch(
-                            userPrompt = trimmed,
+                val runImage: suspend () -> com.example.data.ai.intelligence.ImageIntelligenceResult = {
+                    imageIntelligenceEngine.generateWithIntelligence(
+                        request = ImageIntelligenceRequest(
+                            userId = if (isGuestMode) "guest" else "signed_in_user",
+                            rawPrompt = trimmed,
                             stylePreset = current.selectedStyle,
                             aspectRatio = current.selectedAspectRatio,
-                            creativeFreedom = current.creativeFreedom,
-                            referenceCount = current.referenceCount,
-                            isVideo = false,
-                            onStateUpdate = { next -> _imageState.update { it.copy(researchState = next) } }
-                        )
-                    }
-                }
-
-                _imageState.update {
-                    it.copy(
-                        genState = ImageGenUiState.Loading(
-                            if (isRegenerate) "Regenerating a fresh original variation…"
-                            else "Creating original ${current.selectedStyle} artwork…"
-                        )
+                            resolution = current.selectedResolution,
+                            preferredEngine = current.selectedEngine,
+                            speedMode = current.speedMode,
+                            userNegativePrompt = current.negativePrompt,
+                            prebuiltPlan = current.enhancedPlanPreview,
+                            isVariation = isRegenerate,
+                            enableQualityControl = current.qualityControlEnabled,
+                            enableGoogleReferenceSearch = current.googleReferenceSearchEnabled
+                        ),
+                        onStatusUpdate = { statusMsg ->
+                            _imageState.update {
+                                it.copy(genState = ImageGenUiState.Loading(statusMsg))
+                            }
+                        }
                     )
                 }
+                val intelligenceResult = aiOrchestrator?.runManaged(AIType.IMAGE) { runImage() } ?: runImage()
 
-                val variationSuffix = if (isRegenerate) {
-                    " Create a distinct fresh original composition and camera angle variation while preserving the user's exact request."
-                } else {
-                    ""
-                }
-
-                val fullPrompt = if (analysis != null) {
-                    buildString {
-                        append(analysis.synthesizedOriginalPrompt)
-                        append(" Requested style: ${current.selectedStyle}.")
-                        append(" Priority user vision: $trimmed.")
-                        append(" Create an original, sharp, distortion-free composition without copying any reference directly.")
-                        append(variationSuffix)
-                    }
-                } else {
-                    "$trimmed. Visual style: ${current.selectedStyle}. Creative freedom: ${current.creativeFreedom.wireValue}. High clarity, balanced lighting, crisp detail, zero distortion.$variationSuffix"
-                }
-
-                val generatedResult = thirdPartyMediaAi.generateImage(
-                    prompt = fullPrompt,
-                    aspectRatio = current.selectedAspectRatio,
-                    resolution = current.selectedResolution,
-                    engine = current.selectedEngine,
-                    referenceBitmap = current.referenceBitmap
-                )
-                val bitmap = generatedResult.bitmap
+                val bitmap = intelligenceResult.bitmap
                 val cachedFile = StudioMediaExporter.saveBitmapToAppStorage(
                     context = context,
                     bitmap = bitmap,
@@ -499,27 +741,52 @@ class MediaStudioViewModel(
 
                 _imageState.update {
                     it.copy(
+                        enhancedPlanPreview = intelligenceResult.promptPlan,
+                        negativePrompt = if (it.negativePrompt.isBlank()) intelligenceResult.promptPlan.negativePrompt else it.negativePrompt,
                         genState = ImageGenUiState.Success(
                             bitmap = bitmap,
                             localFilePath = cachedFile.absolutePath,
-                            usedPrompt = fullPrompt,
+                            usedPrompt = intelligenceResult.finalPromptUsed,
                             resolution = current.selectedResolution,
                             validatedInfo = validated,
-                            engineLabel = generatedResult.engineLabel
+                            engineLabel = intelligenceResult.engineLabel,
+                            qualityReport = intelligenceResult.qualityReport,
+                            jobRecord = intelligenceResult.jobRecord,
+                            generationTimeMs = intelligenceResult.generationTimeMs,
+                            googleReferenceTitle = intelligenceResult.googleReferenceUsed?.canonicalTitle,
+                            googleReferenceSummary = intelligenceResult.googleReferenceUsed?.shortIdentity
                         )
                     )
+                }
+
+                // Non-blocking background Vision QC for Fast / Balanced speed modes (zero display delay!)
+                if (intelligenceResult.needsAsyncVisionCheck) {
+                    val savedPathSnapshot = cachedFile.absolutePath
+                    activeAsyncQcJob = viewModelScope.launch {
+                        val asyncReport = runCatching {
+                            imageIntelligenceEngine.runAsyncVisionCheck(bitmap, intelligenceResult.promptPlan)
+                        }.getOrNull() ?: return@launch
+                        _imageState.update { state ->
+                            val currentSuccess = state.genState as? ImageGenUiState.Success
+                            if (currentSuccess != null && currentSuccess.localFilePath == savedPathSnapshot) {
+                                state.copy(genState = currentSuccess.copy(qualityReport = asyncReport))
+                            } else {
+                                state
+                            }
+                        }
+                    }
                 }
 
                 repository.saveCreation(
                     type = CreationType.IMAGE,
                     title = trimmed.take(64),
                     prompt = trimmed,
-                    enhancedPrompt = fullPrompt,
+                    enhancedPrompt = intelligenceResult.finalPromptUsed,
                     aspectRatio = current.selectedAspectRatio,
                     stylePreset = "${current.selectedStyle} · ${validated.resolutionLabel}",
                     status = CreationStatus.READY,
                     localFilePath = cachedFile.absolutePath,
-                    modelUsed = generatedResult.engineLabel
+                    modelUsed = intelligenceResult.engineLabel
                 ).onFailure { err ->
                     _feedbackMessage.value = FirestoreErrorHandler.toUserMessage(err, "saving creation record")
                 }
@@ -527,8 +794,9 @@ class MediaStudioViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Third-party image generation failed", e)
-                val cleanMessage = ThirdPartyMediaAiService.formatThirdPartyMediaError(e, preferredLanguage)
+                Log.e(TAG, "Image Intelligence Engine failed", e)
+                val cleanMessage = e.localizedMessage?.takeIf { it.isNotBlank() && !it.startsWith("HTTP") }
+                    ?: ThirdPartyMediaAiService.formatThirdPartyMediaError(e, preferredLanguage)
                 _imageState.update {
                     it.copy(
                         genState = ImageGenUiState.Error(
@@ -656,12 +924,31 @@ class MediaStudioViewModel(
         _videoState.update { it.copy(sceneCount = count.coerceIn(3, 12)) }
     }
 
+    fun updateVideoGenerationEngine(engine: VideoGenerationEngine) {
+        _videoState.update { it.copy(selectedVideoEngine = engine) }
+    }
+
     fun toggleVideoCaptions(enabled: Boolean) {
         _videoState.update { it.copy(includeCaptions = enabled) }
     }
 
     fun toggleVideoVoiceover(enabled: Boolean) {
         _videoState.update { it.copy(includeVoiceover = enabled) }
+    }
+
+    fun toggleVideoBgm(enabled: Boolean) {
+        _videoState.update { it.copy(includeBgm = enabled) }
+    }
+
+    fun toggleVideoGoogleReferenceSearch(enabled: Boolean) {
+        _videoState.update {
+            it.copy(
+                googleReferenceSearchEnabled = enabled,
+                googleReferenceTitle = if (!enabled) null else it.googleReferenceTitle,
+                googleReferenceSummary = if (!enabled) null else it.googleReferenceSummary,
+                activeGoogleReference = if (!enabled) null else it.activeGoogleReference
+            )
+        }
     }
 
     fun toggleVideoSmartResearch(enabled: Boolean) {
@@ -732,20 +1019,93 @@ class MediaStudioViewModel(
         board: VideoStoryboard,
         scene: StoryboardScene,
         stylePreset: String,
-        analysis: SmartReferenceAnalysis?
+        analysis: SmartReferenceAnalysis?,
+        googleReference: com.example.data.research.GoogleSubjectReference? = null
     ): String = buildString {
-        append(scene.visualPrompt)
-        append(" Style: $stylePreset.")
-        if (board.characterBible.isNotBlank()) {
-            append(" Strict character & wardrobe consistency: ${board.characterBible}.")
+        append(scene.visualPrompt.trim())
+        if (stylePreset.isNotBlank() && !scene.visualPrompt.contains(stylePreset, ignoreCase = true)) {
+            append(", $stylePreset style")
         }
-        if (board.visualStyleGuide.isNotBlank()) {
-            append(" World & lighting consistency: ${board.visualStyleGuide}.")
+        if (googleReference != null && googleReference.visualContextSummary.isNotBlank() &&
+            !scene.visualPrompt.contains("Authentic real-world reference", ignoreCase = true)
+        ) {
+            append(". Authentic real-world reference for accurate likeness & iconic details: ")
+            append(googleReference.visualContextSummary.take(210))
+        }
+        val bibleShort = board.characterBible.trim().take(130)
+        if (bibleShort.isNotBlank() && !scene.visualPrompt.contains(bibleShort.take(24), ignoreCase = true)) {
+            append(". ")
+            append(bibleShort)
         }
         if (analysis != null && analysis.consistencyGuide.isNotBlank()) {
-            append(" Visual continuity: ${analysis.consistencyGuide}.")
+            append(". ")
+            append(analysis.consistencyGuide.trim().take(90))
         }
-        append(" Crisp cinematic detail, anatomically accurate, original artwork.")
+        append(", sharp detail, faithful to prompt.")
+    }.take(760)
+
+    private suspend fun resolveVideoGoogleReference(
+        current: VideoStudioUiModel,
+        rawConcept: String,
+        isHindi: Boolean
+    ): com.example.data.research.GoogleSubjectReference? {
+        if (!current.googleReferenceSearchEnabled) {
+            _videoState.update {
+                it.copy(
+                    googleReferenceTitle = null,
+                    googleReferenceSummary = null,
+                    activeGoogleReference = null
+                )
+            }
+            return null
+        }
+        val subjectHint = com.example.data.research.GoogleImageReferenceResearcher.extractPrimarySubjectQuery(rawConcept)
+        if (subjectHint.isBlank()) {
+            _videoState.update {
+                it.copy(
+                    googleReferenceTitle = null,
+                    googleReferenceSummary = null,
+                    activeGoogleReference = null
+                )
+            }
+            return null
+        }
+        _videoState.update {
+            it.copy(
+                pipelineState = VideoPipelineUiState.DirectingStoryboard(
+                    if (isHindi) {
+                        "Google पर \"$subjectHint\" का रेफ़रेंस सर्च हो रहा है…"
+                    } else {
+                        "Searching Google references for \"$subjectHint\"…"
+                    }
+                )
+            )
+        }
+        val discovered = runCatching {
+            com.example.data.research.GoogleImageReferenceResearcher.researchSubjectOnGoogle(rawConcept)
+        }.getOrNull()
+
+        _videoState.update {
+            it.copy(
+                googleReferenceTitle = discovered?.canonicalTitle,
+                googleReferenceSummary = discovered?.shortIdentity,
+                activeGoogleReference = discovered
+            )
+        }
+        if (discovered != null) {
+            _videoState.update {
+                it.copy(
+                    pipelineState = VideoPipelineUiState.DirectingStoryboard(
+                        if (isHindi) {
+                            "Google रेफ़रेंस मिला: ${discovered.canonicalTitle} · वीडियो डायरेक्ट हो रहा है…"
+                        } else {
+                            "Google Reference matched: ${discovered.canonicalTitle} · Directing video…"
+                        }
+                    )
+                )
+            }
+        }
+        return discovered
     }
 
     private suspend fun resolveVideoReferenceAnalysis(current: VideoStudioUiModel, trimmedConcept: String): SmartReferenceAnalysis? {
@@ -796,24 +1156,60 @@ class MediaStudioViewModel(
                 )
             }
             try {
-                val analysis = resolveVideoReferenceAnalysis(current, trimmed)
+                val googleRef = resolveVideoGoogleReference(
+                    current = current,
+                    rawConcept = trimmed,
+                    isHindi = preferredLanguage == AppLanguage.HINDI
+                )
+                val baseEnglishConcept = geminiAiService.translateAndLockVisualPromptToEnglish(trimmed)
+                val englishLockedConcept = videoIntelligenceEngine.buildGroundedVideoConcept(
+                    baseConcept = baseEnglishConcept,
+                    stylePreset = current.selectedStyle,
+                    googleReference = googleRef
+                )
+                val analysis = resolveVideoReferenceAnalysis(current, englishLockedConcept)
                 _videoState.update {
                     it.copy(
                         pipelineState = VideoPipelineUiState.DirectingStoryboard(
-                            "Building character-consistent ${current.durationTarget.sceneCount}-scene storyboard…"
+                            "Building prompt-faithful ${current.durationTarget.sceneCount}-scene storyboard…"
                         )
                     )
                 }
-                val (storyboard, _) = thirdPartyMediaAi.generateVideoStoryboard(
-                    concept = trimmed,
-                    stylePreset = current.selectedStyle,
-                    sceneCount = current.durationTarget.sceneCount,
-                    aspectRatio = current.selectedAspectRatio,
-                    preferredLanguage = preferredLanguage,
-                    secondsPerScene = current.durationTarget.secondsPerScene,
-                    creativeFreedom = current.creativeFreedom,
-                    referenceAnalysis = analysis
-                )
+                val storyboard = try {
+                    geminiAiService.generateFastFaithfulStoryboard(
+                        concept = trimmed,
+                        englishLockedConcept = englishLockedConcept,
+                        stylePreset = current.selectedStyle,
+                        sceneCount = current.durationTarget.sceneCount,
+                        aspectRatio = current.selectedAspectRatio,
+                        preferredLanguage = preferredLanguage,
+                        secondsPerScene = current.durationTarget.secondsPerScene
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Fast Gemini storyboard fell back to deterministic literal storyboard: ${e.message}")
+                    if (analysis != null) {
+                        thirdPartyMediaAi.generateVideoStoryboard(
+                            concept = englishLockedConcept,
+                            stylePreset = current.selectedStyle,
+                            sceneCount = current.durationTarget.sceneCount,
+                            aspectRatio = current.selectedAspectRatio,
+                            preferredLanguage = preferredLanguage,
+                            secondsPerScene = current.durationTarget.secondsPerScene,
+                            creativeFreedom = current.creativeFreedom,
+                            referenceAnalysis = analysis
+                        ).first
+                    } else {
+                        ThirdPartyMediaAiService.buildDeterministicStoryboard(
+                            concept = englishLockedConcept,
+                            stylePreset = current.selectedStyle,
+                            sceneCount = current.durationTarget.sceneCount,
+                            secondsPerScene = current.durationTarget.secondsPerScene,
+                            preferredLanguage = preferredLanguage
+                        )
+                    }
+                }
                 _videoState.update {
                     it.copy(
                         storyboard = storyboard,
@@ -861,57 +1257,128 @@ class MediaStudioViewModel(
             }
             return
         }
+        // Prevent duplicate in-flight video jobs on the same concept
+        if (activeVideoJobCoroutine?.isActive == true &&
+            inFlightVideoConcept.equals(trimmed, ignoreCase = true)
+        ) {
+            _feedbackMessage.value = "This video is already generating in the background."
+            return
+        }
+        if (!ChatPerformanceOptimizer.tryAcquireDedupToken("video", "$trimmed:${current.selectedVideoEngine.wireValue}")) {
+            return
+        }
 
-        viewModelScope.launch {
+        inFlightVideoConcept = trimmed
+        activeVideoJobCoroutine = viewModelScope.launch {
+            val videoStartMs = System.currentTimeMillis()
+            try {
+            if (!AiGenerationRouter.tryAcquireRateLimitSlot(if (isGuestMode) "guest" else "signed_in_user")) {
+                _videoState.update {
+                    it.copy(pipelineState = VideoPipelineUiState.Error("Too many rapid requests. Please wait a few seconds before starting another video."))
+                }
+                return@launch
+            }
+
+            val videoJob = AiGenerationRouter.enqueueJob(
+                userId = if (isGuestMode) "guest" else "signed_in_user",
+                jobType = GenerationJobType.VIDEO,
+                prompt = trimmed
+            )
+            val videoQueueWaitMs = (System.currentTimeMillis() - videoStartMs).coerceAtLeast(0L)
             _videoState.update {
                 it.copy(
+                    activeVideoJob = videoJob,
                     pipelineState = VideoPipelineUiState.DirectingStoryboard(
-                        if (current.smartResearchEnabled) {
-                            "Researching visual references & planning storyline…"
+                        if (preferredLanguage == AppLanguage.HINDI) {
+                            "AI वीडियो इंटेलिजेंस सब्जेक्ट, सीन एक्शन, डायलॉग और BGM तय कर रहा है…"
                         } else {
-                            "Creating ${current.durationTarget.sceneCount}-scene storyboard (~${current.durationTarget.targetSeconds}s)…"
+                            "Video Intelligence Engine analyzing subject, scene action, dialogues & BGM…"
                         }
                     ),
                     failedSceneErrors = emptyMap()
                 )
             }
+
+            // Module 2 + Module 3: Lock video subject, constraints & scene-level negative prompts first
+            val videoPlan = current.enhancedPlanPreview?.takeIf {
+                it.originalPrompt.equals(trimmed, ignoreCase = true)
+            } ?: videoIntelligenceEngine.previewEnhancedVideoPlan(
+                rawConcept = trimmed,
+                stylePreset = current.selectedStyle,
+                aspectRatio = current.selectedAspectRatio,
+                userNegativePrompt = current.negativePrompt
+            )
+            AiGenerationRouter.updateJob(videoJob.jobId, GenerationJobType.VIDEO) {
+                it.copy(status = GenerationJobStatus.ANALYZING_PROMPT)
+            }
+            _videoState.update {
+                it.copy(
+                    enhancedPlanPreview = videoPlan,
+                    negativePrompt = if (it.negativePrompt.isBlank()) videoPlan.negativePrompt else it.negativePrompt
+                )
+            }
+
+            // Stage 1.5: Google Knowledge & Subject Reference Pre-Search ("Who/What is this on Google?")
+            val googleRef = resolveVideoGoogleReference(
+                current = current,
+                rawConcept = trimmed,
+                isHindi = preferredLanguage == AppLanguage.HINDI
+            )
+
+            val baseEnglishLockedConcept = videoPlan.enhancedPrompt.ifBlank {
+                geminiAiService.translateAndLockVisualPromptToEnglish(trimmed)
+            }
+            val englishLockedConcept = videoIntelligenceEngine.buildGroundedVideoConcept(
+                baseConcept = baseEnglishLockedConcept,
+                stylePreset = current.selectedStyle,
+                googleReference = googleRef
+            )
+
             val analysis = try {
-                resolveVideoReferenceAnalysis(current, trimmed)
+                resolveVideoReferenceAnalysis(current, englishLockedConcept)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 null
             }
 
-            _videoState.update {
-                it.copy(
-                    pipelineState = VideoPipelineUiState.DirectingStoryboard(
-                        "Directing consistent ${current.durationTarget.sceneCount}-scene storyline…"
-                    )
-                )
-            }
-
+            // 1. Always direct the full scene-by-scene script first so the user sees:
+            //    video type, what is happening per scene, Subject A -> Subject B dialogue, and matched BGM
             val storyboard = try {
-                val board = if (!current.smartResearchEnabled && analysis == null) {
-                    // Instant zero-latency storyboard (<5ms) so full AI video generation finishes in <=10s
-                    ThirdPartyMediaAiService.buildDeterministicStoryboard(
+                val board = try {
+                    geminiAiService.generateFastFaithfulStoryboard(
                         concept = trimmed,
-                        stylePreset = current.selectedStyle,
-                        sceneCount = current.durationTarget.sceneCount,
-                        secondsPerScene = current.durationTarget.secondsPerScene,
-                        preferredLanguage = preferredLanguage
-                    )
-                } else {
-                    thirdPartyMediaAi.generateVideoStoryboard(
-                        concept = trimmed,
+                        englishLockedConcept = englishLockedConcept,
                         stylePreset = current.selectedStyle,
                         sceneCount = current.durationTarget.sceneCount,
                         aspectRatio = current.selectedAspectRatio,
                         preferredLanguage = preferredLanguage,
-                        secondsPerScene = current.durationTarget.secondsPerScene,
-                        creativeFreedom = current.creativeFreedom,
-                        referenceAnalysis = analysis
-                    ).first
+                        secondsPerScene = current.durationTarget.secondsPerScene
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Auto reel fast storyboard fell back to literal storyboard: ${e.message}")
+                    if (!current.smartResearchEnabled && analysis == null) {
+                        ThirdPartyMediaAiService.buildDeterministicStoryboard(
+                            concept = englishLockedConcept,
+                            stylePreset = current.selectedStyle,
+                            sceneCount = current.durationTarget.sceneCount,
+                            secondsPerScene = current.durationTarget.secondsPerScene,
+                            preferredLanguage = preferredLanguage
+                        )
+                    } else {
+                        thirdPartyMediaAi.generateVideoStoryboard(
+                            concept = englishLockedConcept,
+                            stylePreset = current.selectedStyle,
+                            sceneCount = current.durationTarget.sceneCount,
+                            aspectRatio = current.selectedAspectRatio,
+                            preferredLanguage = preferredLanguage,
+                            secondsPerScene = current.durationTarget.secondsPerScene,
+                            creativeFreedom = current.creativeFreedom,
+                            referenceAnalysis = analysis
+                        ).first
+                    }
                 }
                 _videoState.update {
                     it.copy(
@@ -940,6 +1407,97 @@ class MediaStudioViewModel(
                 return@launch
             }
 
+            val richDirectorPrompt = Veo3VideoApiService.buildRichDirectorPrompt(
+                englishConcept = englishLockedConcept,
+                storyboard = storyboard,
+                stylePreset = current.selectedStyle,
+                includeDialogue = current.includeVoiceover,
+                includeBgm = current.includeBgm
+            )
+
+            // 2. Engine #1: Google Flow (Veo 3.1) — Smooth 1080p video + native dialogue + clear stereo audio
+            val wantGoogleFlow = current.selectedVideoEngine == VideoGenerationEngine.GOOGLE_FLOW
+            if (wantGoogleFlow && Veo3VideoApiService.isConfigured) {
+                _videoState.update {
+                    it.copy(
+                        pipelineState = VideoPipelineUiState.DirectingStoryboard(
+                            if (preferredLanguage == AppLanguage.HINDI) {
+                                "गूगल फ्लो (Veo 3.1) स्मूथ वीडियो + साफ़ ऑडियो बना रहा है (${storyboard.videoCategory})…"
+                            } else {
+                                "Google Flow (Veo 3.1) generating smooth video + clear audio (${storyboard.videoCategory})…"
+                            }
+                        )
+                    )
+                }
+                try {
+                    val flowResult = Veo3VideoApiService.generateVideoOrNull(
+                        context = context,
+                        prompt = richDirectorPrompt,
+                        aspectRatio = current.selectedAspectRatio,
+                        videoQuality = current.videoQuality,
+                        durationSeconds = current.durationTarget.targetSeconds.coerceAtMost(8),
+                        generateAudio = current.includeVoiceover || current.includeBgm,
+                        onStatusUpdate = { statusMsg ->
+                            _videoState.update {
+                                it.copy(pipelineState = VideoPipelineUiState.DirectingStoryboard(statusMsg))
+                            }
+                        }
+                    )
+                    if (flowResult != null) {
+                        val validated = StudioMediaExporter.validateVideoFile(flowResult.mp4File)
+                        if (validated != null) {
+                            val durationSec = ((validated.durationMs + 500L) / 1000L).toInt().coerceAtLeast(4)
+                            _videoState.update {
+                                it.copy(
+                                    lastRenderedMp4Path = flowResult.mp4File.absolutePath,
+                                    lastValidatedVideoInfo = validated,
+                                    pipelineState = VideoPipelineUiState.Rendered(
+                                        mp4FilePath = flowResult.mp4File.absolutePath,
+                                        durationSeconds = durationSec,
+                                        validatedInfo = validated
+                                    )
+                                )
+                            }
+                            repository.saveCreation(
+                                type = CreationType.VIDEO,
+                                title = storyboard.title,
+                                prompt = trimmed,
+                                enhancedPrompt = richDirectorPrompt,
+                                aspectRatio = current.selectedAspectRatio,
+                                stylePreset = "${storyboard.videoCategory} · Google Flow (Veo 3.1)",
+                                status = CreationStatus.READY,
+                                localFilePath = flowResult.mp4File.absolutePath,
+                                durationSeconds = durationSec,
+                                sceneCount = storyboard.scenes.size,
+                                sceneSummaries = storyboard.scenes.map { "${it.title}: ${it.caption}" },
+                                modelUsed = flowResult.engineLabel
+                            )
+                            recordGuestFeatureUse(GuestFeatureType.VIDEO)
+                            _feedbackMessage.value = "Google Flow (Veo 3.1) smooth HD video ready with clear studio audio!"
+                            return@launch
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Google Flow (Veo 3.1) API unavailable (${e.message}); falling back to YouTube Studio 30 FPS renderer", e)
+                }
+            } else if (wantGoogleFlow && !Veo3VideoApiService.isConfigured) {
+                _videoState.update {
+                    it.copy(
+                        pipelineState = VideoPipelineUiState.DirectingStoryboard(
+                            if (preferredLanguage == AppLanguage.HINDI) {
+                                "Secrets में FAL_API_KEY नहीं है — यूट्यूब स्टूडियो इंजन से 30 FPS स्मूथ MP4 + साफ़ ऑडियो बना रहे हैं…"
+                            } else {
+                                "Google Flow key missing in Secrets — rendering smooth 30 FPS MP4 + clear audio via YouTube Studio Engine…"
+                            }
+                        )
+                    )
+                }
+            }
+
+            // 3. Engine #2: YouTube Studio Engine (30 FPS smooth Shorts/HD MP4 + crisp multi-voice dialogue + auto-ducked stereo BGM)
+
             val generatedBitmaps = ConcurrentHashMap<Int, Bitmap>()
             val failures = ConcurrentHashMap<Int, String>()
             val completedCount = AtomicInteger(0)
@@ -960,13 +1518,14 @@ class MediaStudioViewModel(
                     async {
                         concurrencyGate.withPermit {
                             try {
-                                val scenePrompt = composeConsistentScenePrompt(
-                                    board = storyboard,
+                                val scenePrompt = videoIntelligenceEngine.buildSceneGenerationPrompt(
                                     scene = scene,
+                                    storyboard = storyboard,
+                                    videoPlan = videoPlan,
                                     stylePreset = current.selectedStyle,
-                                    analysis = analysis
+                                    googleReference = googleRef
                                 )
-                                val frameResult = thirdPartyMediaAi.generateImage(
+                                var frameResult = thirdPartyMediaAi.generateImage(
                                     prompt = scenePrompt,
                                     aspectRatio = current.selectedAspectRatio,
                                     resolution = ImageResolutionOption.SIZE_1K,
@@ -974,6 +1533,34 @@ class MediaStudioViewModel(
                                     continuitySeed = reelBaseSeed + index * 13,
                                     fastVideoMode = true
                                 )
+                                // Quick QC on lead scene (Scene 1) to catch major subject/forbidden intrusions early
+                                if (index == 0) {
+                                    val qc = videoIntelligenceEngine.evaluateSceneKeyframe(
+                                        bitmap = frameResult.bitmap,
+                                        scene = scene,
+                                        videoPlan = videoPlan,
+                                        stylePreset = current.selectedStyle,
+                                        aspectRatio = current.selectedAspectRatio
+                                    )
+                                    if (!qc.passed && qc.visionEvaluated) {
+                                        val refinedPrompt = buildString {
+                                            append(qc.improvedPromptSuggestion.ifBlank { scenePrompt })
+                                            if (qc.improvedNegativePrompt.isNotBlank()) {
+                                                append(". Strictly avoid: ").append(qc.improvedNegativePrompt)
+                                            }
+                                        }
+                                        runCatching {
+                                            frameResult = thirdPartyMediaAi.generateImage(
+                                                prompt = refinedPrompt,
+                                                aspectRatio = current.selectedAspectRatio,
+                                                resolution = ImageResolutionOption.SIZE_1K,
+                                                engine = ThirdPartyImageEngine.POLLINATIONS_TURBO,
+                                                continuitySeed = reelBaseSeed + 997,
+                                                fastVideoMode = true
+                                            )
+                                        }
+                                    }
+                                }
                                 val bitmap = frameResult.bitmap
                                 generatedBitmaps[index] = bitmap
                                 val done = completedCount.incrementAndGet()
@@ -1013,11 +1600,23 @@ class MediaStudioViewModel(
                 generatedBitmaps[idx]?.let { RenderSceneInput(scene = scene, bitmap = it) }
             }
             if (readyInputs.isEmpty()) {
+                val errMsg = failures.values.firstOrNull()
+                    ?: "Could not generate scene frames. Tap Retry or pick gallery photos."
+                AiGenerationRouter.updateJob(videoJob.jobId, GenerationJobType.VIDEO) {
+                    it.copy(status = GenerationJobStatus.FAILED, errorReason = errMsg)
+                }
+                PerformanceTelemetryTracker.recordVideoGeneration(
+                    providerName = current.selectedVideoEngine.labelEn,
+                    durationMs = (System.currentTimeMillis() - videoStartMs).coerceAtLeast(1L),
+                    queueWaitMs = videoQueueWaitMs,
+                    retryCount = failures.size,
+                    usedFallback = false,
+                    succeeded = false
+                )
                 _videoState.update {
                     it.copy(
                         pipelineState = VideoPipelineUiState.Error(
-                            message = failures.values.firstOrNull()
-                                ?: "Could not generate scene frames. Tap Retry or pick gallery photos.",
+                            message = errMsg,
                             isQuotaError = false
                         )
                     )
@@ -1033,6 +1632,25 @@ class MediaStudioViewModel(
                 preferredLanguage = preferredLanguage,
                 partialFailureCount = failures.size
             )
+            val finalState = _videoState.value.pipelineState
+            val succeeded = finalState is VideoPipelineUiState.Rendered
+            AiGenerationRouter.updateJob(videoJob.jobId, GenerationJobType.VIDEO) {
+                it.copy(
+                    status = if (succeeded) GenerationJobStatus.COMPLETED else GenerationJobStatus.FAILED,
+                    providerUsed = current.selectedVideoEngine.labelEn
+                )
+            }
+            PerformanceTelemetryTracker.recordVideoGeneration(
+                providerName = current.selectedVideoEngine.labelEn,
+                durationMs = (System.currentTimeMillis() - videoStartMs).coerceAtLeast(1L),
+                queueWaitMs = videoQueueWaitMs,
+                retryCount = failures.size,
+                usedFallback = current.selectedVideoEngine != VideoGenerationEngine.YOUTUBE_ENGINE,
+                succeeded = succeeded
+            )
+            } finally {
+                inFlightVideoConcept = null
+            }
         }
     }
 
@@ -1174,7 +1792,8 @@ class MediaStudioViewModel(
                     board = board,
                     scene = scene,
                     stylePreset = current.selectedStyle,
-                    analysis = analysis
+                    analysis = analysis,
+                    googleReference = current.activeGoogleReference
                 )
                 val seed = (board.title.hashCode().and(0x7FFFFFFF) % 800_000) + 10_000 + sceneIndex * 13
                 val result = thirdPartyMediaAi.generateImage(
@@ -1256,7 +1875,8 @@ class MediaStudioViewModel(
                                     board = board,
                                     scene = scene,
                                     stylePreset = current.selectedStyle,
-                                    analysis = analysis
+                                    analysis = analysis,
+                                    googleReference = current.activeGoogleReference
                                 )
                                 val frameResult = thirdPartyMediaAi.generateImage(
                                     prompt = prompt,
@@ -1382,21 +2002,18 @@ class MediaStudioViewModel(
                 }
             )
 
-            // Optional on-device voiceover synthesis & AAC track muxing
-            var voiceoverAttached = false
-            if (current.includeVoiceover) {
-                val narrationScript = readyInputs
-                    .mapNotNull { it.scene.caption.trim().takeIf(String::isNotBlank) }
-                    .joinToString(". ")
-                if (narrationScript.isNotBlank()) {
-                    _videoState.update { it.copy(pipelineState = VideoPipelineUiState.RenderingMp4(0.92f)) }
-                    voiceoverAttached = VoiceoverTrackMuxer.attachVoiceoverToMp4(
-                        context = context,
-                        videoOnlyFile = outFile,
-                        narrationScript = narrationScript,
-                        language = preferredLanguage
-                    )
-                }
+            // 100% Unlimited Multi-Speaker Dialogue + Scene-Adaptive BGM AAC Audio Mix
+            var audioMixResult = com.example.media.RichAudioMixResult(false, 0, false)
+            if (current.includeVoiceover || current.includeBgm) {
+                _videoState.update { it.copy(pipelineState = VideoPipelineUiState.RenderingMp4(0.92f)) }
+                audioMixResult = VoiceoverTrackMuxer.attachRichAudioToMp4(
+                    context = context,
+                    videoOnlyFile = outFile,
+                    scenes = readyInputs.map { it.scene },
+                    language = preferredLanguage,
+                    includeDialogue = current.includeVoiceover,
+                    includeBgm = current.includeBgm
+                )
             }
 
             val validated = StudioMediaExporter.validateVideoFile(outFile)
@@ -1421,22 +2038,26 @@ class MediaStudioViewModel(
                 type = CreationType.VIDEO,
                 title = board.title,
                 prompt = current.concept.ifBlank { board.title },
-                enhancedPrompt = board.styleSummary,
+                enhancedPrompt = board.storySummary.ifBlank { board.styleSummary },
                 aspectRatio = current.selectedAspectRatio,
-                stylePreset = "${current.selectedStyle} · ${validated.resolutionLabel}",
+                stylePreset = "${board.videoCategory.ifBlank { current.selectedStyle }} · ${validated.resolutionLabel}",
                 status = CreationStatus.READY,
                 localFilePath = outFile.absolutePath,
                 durationSeconds = durationSec,
                 sceneCount = readyInputs.size,
                 sceneSummaries = readyInputs.map { "${it.scene.title}: ${it.scene.caption}" },
-                modelUsed = "3P Unlimited (${current.selectedEngine.labelEn}) + Native MP4"
+                modelUsed = "YouTube Studio Engine (30fps · Clear Stereo Audio)"
             ).onFailure { err ->
                 _feedbackMessage.value = FirestoreErrorHandler.toUserMessage(err, "saving video record")
             }
 
             val audioNote = when {
-                current.includeVoiceover && voiceoverAttached -> " with voiceover audio"
-                current.includeVoiceover && !voiceoverAttached -> " (voiceover unavailable on device)"
+                audioMixResult.attached && audioMixResult.dialogueSynthesizedCount > 0 && audioMixResult.bgmAttached ->
+                    " with multi-subject dialogue & scene-matched BGM"
+                audioMixResult.attached && audioMixResult.bgmAttached ->
+                    " with scene-matched BGM"
+                audioMixResult.attached && audioMixResult.dialogueSynthesizedCount > 0 ->
+                    " with multi-subject dialogue audio"
                 else -> ""
             }
             _feedbackMessage.value = if (partialFailureCount == 0) {
@@ -1481,22 +2102,59 @@ class MediaStudioViewModel(
     }
 
     companion object {
+        /**
+         * Builds a clean, user-first generation prompt that keeps the user's exact subject,
+         * objects, action, and setting at the very front without noisy meta-tokens.
+         */
+        fun buildFaithfulPhotoPrompt(
+            englishUserPrompt: String,
+            selectedStyle: String,
+            analysis: SmartReferenceAnalysis? = null,
+            isRegenerate: Boolean = false
+        ): String {
+            val cleanUser = englishUserPrompt.trim()
+            val variation = if (isRegenerate) ", fresh camera angle variation, exact same subject" else ""
+            return if (analysis != null) {
+                buildString {
+                    append(cleanUser)
+                    append(". ")
+                    append(analysis.synthesizedOriginalPrompt.trim().take(200))
+                    if (selectedStyle.isNotBlank()) {
+                        append(", $selectedStyle style")
+                    }
+                    append(variation)
+                }.take(420)
+            } else {
+                buildString {
+                    append(cleanUser)
+                    if (selectedStyle.isNotBlank() && !cleanUser.contains(selectedStyle, ignoreCase = true)) {
+                        append(", $selectedStyle style")
+                    }
+                    append(variation)
+                }.take(380)
+            }
+        }
+
         fun provideFactory(
             repository: StudioRepository,
             thirdPartyMediaAi: ThirdPartyMediaAiService,
             workspaceStore: WorkspaceStateStorage,
+            geminiAiService: GeminiAiService = GeminiAiService(),
             isGuestMode: Boolean = false,
             guestQuotaManager: GuestQuotaManager? = null,
-            referenceSearchService: VisualReferenceSearchService = VisualReferenceSearchService()
+            referenceSearchService: VisualReferenceSearchService = VisualReferenceSearchService(),
+            aiOrchestrator: AIOrchestrator? = null
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 MediaStudioViewModel(
                     repository = repository,
                     thirdPartyMediaAi = thirdPartyMediaAi,
                     workspaceStore = workspaceStore,
+                    geminiAiService = geminiAiService,
                     isGuestMode = isGuestMode,
                     guestQuotaManager = guestQuotaManager,
-                    referenceSearchService = referenceSearchService
+                    referenceSearchService = referenceSearchService,
+                    aiOrchestrator = aiOrchestrator
                 )
             }
         }

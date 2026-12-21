@@ -21,10 +21,11 @@ data class StudioLocalizedStrings(
     val authCloudNote: String,
     // Navigation & Shell
     val liveCloudBadge: String,
-    val navChat: String,
-    val navImage: String,
-    val navVideo: String,
-    val navVault: String,
+    val navHome: String,
+    val navExplore: String,
+    val navCreate: String,
+    val navLibrary: String,
+    val navProfile: String,
     // History Drawer
     val studioHistoryTitle: String,
     val cloudSyncedSubtitle: String,
@@ -101,10 +102,11 @@ data class StudioLocalizedStrings(
     val signOutCta: String
 ) {
     fun tabLabel(tab: StudioTab): String = when (tab) {
-        StudioTab.CHAT -> navChat
-        StudioTab.IMAGE -> navImage
-        StudioTab.VIDEO -> navVideo
-        StudioTab.VAULT -> navVault
+        StudioTab.HOME -> navHome
+        StudioTab.EXPLORE -> navExplore
+        StudioTab.CREATE -> navCreate
+        StudioTab.LIBRARY -> navLibrary
+        StudioTab.PROFILE -> navProfile
     }
 }
 
@@ -124,10 +126,11 @@ object StudioStrings {
         pillAiModels = "Multi-AI Engines",
         authCloudNote = "Google Sign-In syncs your chats & creations securely to Firestore.",
         liveCloudBadge = "CLOUD SYNC · LIVE",
-        navChat = "Chat",
-        navImage = "Photo",
-        navVideo = "Video",
-        navVault = "Creations",
+        navHome = "Home",
+        navExplore = "Explore",
+        navCreate = "Create",
+        navLibrary = "Library",
+        navProfile = "Profile",
         studioHistoryTitle = "Generation History",
         cloudSyncedSubtitle = "CLOUD SYNCED",
         newStudioChat = "New AI Chat",
@@ -191,8 +194,8 @@ object StudioStrings {
         languageSectionTitle = "APP LANGUAGE",
         defaultAspectRatioTitle = "DEFAULT ASPECT RATIO (CLOUD SYNCED)",
         appVersionTitle = "SOFTWARE UPDATE",
-        releaseNotesTitle = "What's new in v1.3.0",
-        releaseNotesSummary = "• Ultra Smooth 120Hz display mode, lag-free keyboard & fluid tab transitions\n• Unlimited AI Chat, 1K/2K/4K Photo & Video generation for all users\n• Phone-style In-App Software Update center with automatic cloud history sync\n• One-tap multi-photo MP4 reels, edit history & direct Gallery downloads",
+        releaseNotesTitle = "What's new in v3.0.0",
+        releaseNotesSummary = "• Video Studio powered by Google Flow (Veo 3.1) & YouTube Studio Engine (30 FPS smooth MP4 + clear audio + 1-tap YouTube upload)\n• Built-in Share App Link card for WhatsApp, Telegram, Google, Quick Share & Copy Link\n• Enhanced 40–244Hz display refresh rate lock with smoother spring transitions & list recycling\n• Bug fixes, Android 7.0+ audio muxer safety & release APK R8 hardening",
         switchAccountCta = "Switch Google Account",
         signOutCta = "Sign Out"
     )
@@ -212,10 +215,11 @@ object StudioStrings {
         pillAiModels = "मल्टी-AI इंजन",
         authCloudNote = "Google Sign-In से आपके चैट और क्रिएशन सुरक्षित रूप से क्लाउड में सेव रहते हैं।",
         liveCloudBadge = "क्लाउड सिंक · लाइव",
-        navChat = "चैट",
-        navImage = "फ़ोटो",
-        navVideo = "वीडियो",
-        navVault = "क्रिएशन",
+        navHome = "होम",
+        navExplore = "खोजें",
+        navCreate = "बनाएं",
+        navLibrary = "लाइब्रेरी",
+        navProfile = "प्रोफ़ाइल",
         studioHistoryTitle = "जनरेशन हिस्ट्री",
         cloudSyncedSubtitle = "क्लाउड सिंक्ड",
         newStudioChat = "नई AI चैट",
@@ -279,8 +283,8 @@ object StudioStrings {
         languageSectionTitle = "ऐप की भाषा",
         defaultAspectRatioTitle = "डिफ़ॉल्ट आस्पेक्ट रेशियो (क्लाउड सिंक्ड)",
         appVersionTitle = "सॉफ़्टवेयर अपडेट",
-        releaseNotesTitle = "v1.3.0 में नया क्या है",
-        releaseNotesSummary = "• अल्ट्रा स्मूथ 120Hz मोड, बिना लैग वाला कीबोर्ड और स्मूथ टैब ट्रांज़िशन\n• सभी यूज़र्स के लिए अनलिमिटेड AI चैट, 1K/2K/4K फ़ोटो और वीडियो जनरेशन\n• फ़ोन जैसा इन-ऐप सॉफ़्टवेयर अपडेट सेंटर और ऑटो क्लाउड हिस्ट्री सिंक\n• एक टैप में फ़ोटो से MP4 वीडियो, हिस्ट्री एडिट और सीधा गैलरी डाउनलोड",
+        releaseNotesTitle = "v3.0.0 में नया क्या है",
+        releaseNotesSummary = "• वीडियो स्टूडियो अब Google Flow (Veo 3.1) और YouTube Studio Engine (30 FPS स्मूथ MP4 + साफ़ ऑडियो + 1-टैप YouTube अपलोड) से लैस\n• WhatsApp, Telegram, Google, Quick Share और Copy Link के लिए नया Share App Link कार्ड\n• और स्मूथ 40–244Hz डिस्प्ले लॉक, सिल्की एनिमेशन व तेज़ स्क्रॉलिंग\n• सभी बग फिक्स, Android 7.0+ ऑडियो सुरक्षा व रिलीज़ APK R8 मजबूती",
         switchAccountCta = "Google खाता बदलें",
         signOutCta = "साइन आउट"
     )

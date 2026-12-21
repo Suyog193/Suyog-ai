@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,16 +48,21 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,12 +74,15 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -82,6 +95,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -93,10 +108,13 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ai.intelligence.ChatCreationSuggestion
 import com.example.data.model.AppLanguage
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.ChatAiEngine
@@ -104,11 +122,18 @@ import com.example.data.model.ChatMessage
 import com.example.data.model.ChatWorkspaceMode
 import com.example.data.model.PromptTarget
 import com.example.data.model.StudioStylePresets
+import com.example.media.ChatVoiceRecognizerController
+import com.example.media.MultiLanguageVoiceCatalog
 import com.example.media.StudioMediaExporter
+import com.example.media.VoiceInputHelpers
+import com.example.media.VoiceInputPhase
+import com.example.media.VoiceInputUiState
+import com.example.media.VoiceLanguageOption
 import com.example.ui.components.SuyogSquareAppMark
 import com.example.ui.components.SuyogSymbolIcon
 import com.example.ui.i18n.LocalStudioStrings
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.IsLightStudioTheme
 import com.example.ui.theme.StudioViolet
 import com.example.ui.viewmodel.ChatStreamUiState
 import com.example.ui.viewmodel.DataUiState
@@ -124,6 +149,8 @@ fun ChatStudioScreen(
     onOpenHistoryDrawer: () -> Unit,
     onSendPromptToImage: (String) -> Unit,
     onSendPromptToVideo: (String) -> Unit,
+    onSendStructuredImage: (ChatCreationSuggestion) -> Unit = { onSendPromptToImage(it.enhancedPrompt) },
+    onSendStructuredVideo: (ChatCreationSuggestion) -> Unit = { onSendPromptToVideo(it.enhancedPrompt) },
     onShowSnackbar: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -144,11 +171,100 @@ fun ChatStudioScreen(
     val streamState by viewModel.chatStreamState.collectAsStateWithLifecycle()
     val inputText by viewModel.chatDraft.collectAsStateWithLifecycle()
     val enhancerState by viewModel.enhancerState.collectAsStateWithLifecycle()
+    val activeCreationSuggestion by viewModel.activeChatCreationSuggestion.collectAsStateWithLifecycle()
 
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var voiceState by remember { mutableStateOf(VoiceInputUiState()) }
+    var showVoiceLanguageSheet by remember { mutableStateOf(false) }
+    var pendingSystemSpeechDraft by remember { mutableStateOf("") }
 
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
+
+    val voiceController = remember(context) {
+        ChatVoiceRecognizerController(
+            context = context,
+            onStateChange = { next -> voiceState = next },
+            onTranscriptUpdate = { mergedText -> viewModel.updateChatDraft(mergedText) },
+            onErrorMessage = { errMsg -> onShowSnackbar(errMsg) }
+        )
+    }
+
+    DisposableEffect(voiceController) {
+        onDispose {
+            voiceController.destroy()
+        }
+    }
+
+    val voiceUnavailableText = stringResource(R.string.voice_unavailable)
+    val voicePermissionDeniedText = stringResource(R.string.voice_permission_denied)
+
+    val systemSpeechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val best = matches?.firstOrNull { it.isNotBlank() }.orEmpty()
+            if (best.isNotBlank()) {
+                val merged = VoiceInputHelpers.mergeDraftWithTranscript(pendingSystemSpeechDraft, best)
+                viewModel.updateChatDraft(merged)
+            }
+        }
+    }
+
+    fun launchVoiceDictation() {
+        dismissKeyboard()
+        val isHindi = currentLanguage == AppLanguage.HINDI
+        val promptHint = if (isHindi) {
+            "किसी भी भाषा में बोलें…"
+        } else {
+            "Speak your prompt in any language…"
+        }
+        val startedInline = voiceController.startListening(
+            existingDraft = inputText,
+            promptHint = promptHint,
+            isHindi = isHindi
+        )
+        if (!startedInline) {
+            // Fallback to Android system voice recognition sheet when inline SpeechRecognizer is unavailable
+            pendingSystemSpeechDraft = inputText
+            val intent = VoiceInputHelpers.buildRecognitionIntent(
+                language = voiceState.selectedLanguage,
+                promptHint = promptHint
+            )
+            try {
+                systemSpeechLauncher.launch(intent)
+            } catch (_: Exception) {
+                onShowSnackbar(voiceUnavailableText)
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchVoiceDictation()
+        } else {
+            onShowSnackbar(voicePermissionDeniedText)
+        }
+    }
+
+    fun handleMicButtonClick() {
+        if (voiceState.isListening) {
+            voiceController.stopListening()
+            return
+        }
+        val hasAudioPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasAudioPermission) {
+            launchVoiceDictation()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -173,17 +289,33 @@ fun ChatStudioScreen(
         derivedStateOf { imeInsets.getBottom(density) > navInsets.getBottom(density) + 48 }
     }
 
-    LaunchedEffect(messages.size, streamState) {
-        val hasStreamCard = streamState is ChatStreamUiState.Loading || streamState is ChatStreamUiState.Streaming
-        val totalItems = messages.size + if (hasStreamCard) 1 else 0
+    val isStreamingActive = streamState is ChatStreamUiState.Loading || streamState is ChatStreamUiState.Streaming
+    val streamingLengthBucket = (streamState as? ChatStreamUiState.Streaming)?.partialText?.length?.div(60) ?: 0
+    val isNearBottom by remember(listState) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            layoutInfo.totalItemsCount == 0 || lastVisible >= (layoutInfo.totalItemsCount - 2).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(messages.size, isStreamingActive) {
+        val totalItems = messages.size + if (isStreamingActive) 1 else 0
         if (workspaceMode == ChatWorkspaceMode.CHAT && totalItems > 0) {
+            listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
+        }
+    }
+
+    LaunchedEffect(streamingLengthBucket) {
+        if (workspaceMode == ChatWorkspaceMode.CHAT && isStreamingActive && isNearBottom) {
+            val totalItems = messages.size + 1
             listState.scrollToItem((totalItems - 1).coerceAtLeast(0))
         }
     }
 
     LaunchedEffect(isKeyboardVisible) {
         if (isKeyboardVisible && workspaceMode == ChatWorkspaceMode.CHAT && messages.isNotEmpty()) {
-            listState.scrollToItem((messages.size - 1).coerceAtLeast(0))
+            listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
         }
     }
 
@@ -267,6 +399,31 @@ fun ChatStudioScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            AssistChip(
+                                onClick = {
+                                    dismissKeyboard()
+                                    showVoiceLanguageSheet = true
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Translate,
+                                        contentDescription = stringResource(R.string.cd_voice_language),
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (voiceState.selectedLanguage.bcp47Tag == null) {
+                                            if (currentLanguage == AppLanguage.HINDI) "वॉइस: सभी भाषाएँ" else "Voice: All Languages"
+                                        } else {
+                                            voiceState.selectedLanguage.displayLabel
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                modifier = Modifier.testTag("chat_voice_language_chip")
+                            )
                             ChatAiEngine.entries.forEach { engine ->
                                 FilterChip(
                                     selected = selectedEngine == engine,
@@ -456,13 +613,154 @@ fun ChatStudioScreen(
                     }
                 }
 
+                // Live Multi-Language Voice Dictation Bar (appears while listening/processing)
+                AnimatedVisibility(
+                    visible = voiceState.isListening,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    VoiceListeningBanner(
+                        voiceState = voiceState,
+                        currentLanguage = currentLanguage,
+                        onPickLanguage = {
+                            voiceController.cancel()
+                            showVoiceLanguageSheet = true
+                        },
+                        onCancel = { voiceController.cancel() }
+                    )
+                }
+
+                // MODULE 6: Smart Chatbot → Image/Video Studio Structured Handoff Card
+                AnimatedVisibility(
+                    visible = activeCreationSuggestion != null,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    activeCreationSuggestion?.let { suggestion ->
+                        val isVideoTarget = suggestion.target == PromptTarget.VIDEO
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ),
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .testTag("chat_smart_creation_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isVideoTarget) Icons.Filled.Movie else Icons.Filled.Image,
+                                            contentDescription = null,
+                                            tint = ElectricCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (isVideoTarget) {
+                                                if (suggestion.isFollowUp) "Video Follow-Up Ready" else "Smart Video Request Ready"
+                                            } else {
+                                                if (suggestion.isFollowUp) "Photo Variation Ready" else "Smart Photo Request Ready"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ElectricCyan
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.clearChatCreationSuggestion() },
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .testTag("chat_smart_creation_dismiss")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Dismiss creation suggestion",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = suggestion.enhancedPrompt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2
+                                )
+                                if (suggestion.negativePrompt.isNotBlank()) {
+                                    Text(
+                                        text = "Exclude: ${suggestion.negativePrompt}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            dismissKeyboard()
+                                            if (isVideoTarget) {
+                                                onSendStructuredVideo(suggestion)
+                                            } else {
+                                                onSendStructuredImage(suggestion)
+                                            }
+                                            viewModel.clearChatCreationSuggestion()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ElectricCyan,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 40.dp)
+                                            .testTag("chat_smart_create_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isVideoTarget) {
+                                                if (currentLanguage == AppLanguage.HINDI) "वीडियो स्टूडियो में खोलें" else "Open in Video Studio"
+                                            } else {
+                                                if (currentLanguage == AppLanguage.HINDI) "फ़ोटो स्टूडियो में खोलें" else "Open in Photo Studio"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Sleek ChatGPT-style unified pill composer sitting flush above the keyboard
                 val busy = streamState is ChatStreamUiState.Loading || streamState is ChatStreamUiState.Streaming
-                val canSend = inputText.isNotBlank() && !busy
+                val canSend = inputText.isNotBlank()
                 val submitMessage: () -> Unit = {
+                    if (voiceState.isListening) {
+                        voiceController.stopListening()
+                    }
                     val toSend = inputText
                     val img = attachedBitmap
-                    if (toSend.isNotBlank() && !busy) {
+                    if (toSend.isNotBlank()) {
                         dismissKeyboard()
                         attachedBitmap = null
                         viewModel.sendChatMessage(toSend, img, currentLanguage)
@@ -472,12 +770,16 @@ fun ChatStudioScreen(
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = if (IsLightStudioTheme) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerHigh,
                     shape = RoundedCornerShape(28.dp),
+                    shadowElevation = if (IsLightStudioTheme) 4.dp else 0.dp,
                     border = BorderStroke(
                         1.dp,
-                        if (isKeyboardVisible || inputText.isNotBlank()) ElectricCyan.copy(alpha = 0.55f)
-                        else MaterialTheme.colorScheme.outlineVariant
+                        when {
+                            voiceState.isListening -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                            isKeyboardVisible || inputText.isNotBlank() -> ElectricCyan.copy(alpha = 0.70f)
+                            else -> MaterialTheme.colorScheme.outlineVariant
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -488,7 +790,7 @@ fun ChatStudioScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = {
@@ -524,13 +826,15 @@ fun ChatStudioScreen(
                         ) {
                             if (inputText.isEmpty()) {
                                 Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) {
+                                    text = if (voiceState.isListening) {
+                                        if (currentLanguage == AppLanguage.HINDI) "सुन रहा है… बोलिए" else "Listening… speak now"
+                                    } else if (currentLanguage == AppLanguage.HINDI) {
                                         "Suyog AI से कुछ भी पूछें…"
                                     } else {
                                         "Ask Suyog AI…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (voiceState.isListening) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
                                 )
                             }
@@ -551,31 +855,94 @@ fun ChatStudioScreen(
                             )
                         }
 
+                        // Microphone Voice-to-Text Button (all languages supported)
                         IconButton(
-                            onClick = submitMessage,
-                            enabled = canSend,
+                            onClick = ::handleMicButtonClick,
+                            enabled = !busy,
                             modifier = Modifier
                                 .size(48.dp)
                                 .padding(4.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (canSend) ElectricCyan
-                                    else MaterialTheme.colorScheme.surfaceContainerHighest
+                                    if (voiceState.isListening) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
                                 )
-                                .testTag("chat_send_button")
+                                .testTag("chat_mic_button")
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = stringResource(R.string.cd_send_prompt),
-                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                imageVector = if (voiceState.isListening) Icons.Filled.Stop else Icons.Filled.Mic,
+                                contentDescription = stringResource(
+                                    if (voiceState.isListening) R.string.cd_stop_voice_input else R.string.cd_voice_input
+                                ),
+                                tint = if (voiceState.isListening) MaterialTheme.colorScheme.onError
+                                else ElectricCyan,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+
+                        if (busy && !canSend) {
+                            IconButton(
+                                onClick = { viewModel.cancelActiveChatGeneration() },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error)
+                                    .testTag("chat_stop_stream_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Stop,
+                                    contentDescription = "Stop AI response",
+                                    tint = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = submitMessage,
+                                enabled = canSend,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .padding(4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (canSend) ElectricCyan
+                                        else MaterialTheme.colorScheme.surfaceContainerHighest
+                                    )
+                                    .testTag("chat_send_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = stringResource(R.string.cd_send_prompt),
+                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showVoiceLanguageSheet) {
+        VoiceLanguagePickerSheet(
+            selected = voiceState.selectedLanguage,
+            currentLanguage = currentLanguage,
+            onSelect = { option ->
+                voiceController.selectLanguage(option)
+                showVoiceLanguageSheet = false
+                onShowSnackbar(
+                    if (currentLanguage == AppLanguage.HINDI) {
+                        "वॉइस भाषा चुनी गई: ${option.displayLabel}"
+                    } else {
+                        "Voice language set: ${option.displayLabel}"
+                    }
+                )
+            },
+            onDismiss = { showVoiceLanguageSheet = false }
+        )
     }
 }
 
@@ -918,43 +1285,212 @@ private fun EmptyChatStudioState(
 
     val starters = if (isHindi) {
         listOf(
-            "एक शानदार 30 सेकंड के AI ऐप लॉन्च वीडियो की हिंदी स्क्रिप्ट लिखें",
-            "डार्क टेक प्रोडक्ट रिवील के लिए 4 सिनेमैटिक कैमरा एंगल बताएं",
-            "बरसात में चमकते फ्यूचरिस्टिक मुंबई शहर के लिए AI फ़ोटो प्रॉम्प्ट बनाएं"
+            "बच्चों के लिए एक प्यारी और शिक्षाप्रद सोने से पहले की कहानी सुनाएं",
+            "कक्षा 8 विज्ञान के लिए प्रकाश संश्लेषण (Photosynthesis) आसान भाषा में समझाएं",
+            "पूरे परिवार के लिए 15 मिनट में बनने वाली हेल्दी और स्वादिष्ट रेसिपी बताएं",
+            "रंगीन प्रकृति और पहाड़ों का सुंदर AI फ़ोटो प्रॉम्प्ट बनाएं"
         )
     } else {
         listOf(
-            "Outline a 30-second launch trailer script for an AI creative studio",
-            "Give me 4 cinematic camera angles for a dark tech product reveal",
-            "Write a bilingual Hindi & English voiceover hook for a vertical AI reel"
+            "Tell a cheerful, creative bedtime story for kids about a friendly forest",
+            "Explain how photosynthesis works in simple words for school homework",
+            "Suggest a quick 15-minute healthy dinner recipe for the whole family",
+            "Create a bright, cheerful nature illustration prompt for AI Photo Studio"
         )
     }
+    val isLight = IsLightStudioTheme
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 20.dp),
-        verticalArrangement = Arrangement.Center,
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        SuyogSquareAppMark(
-            size = 64.dp,
-            cornerRadius = 18.dp,
-            contentDescription = stringResource(R.string.cd_studio_logo)
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = strings.emptyChatTitle,
-            style = MaterialTheme.typography.headlineMedium
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = strings.emptyChatSubtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(20.dp))
+        // Fresh Botanical Green Family Hero Card (inspired by modern clean green app UI)
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = if (isLight) 6.dp else 2.dp,
+            border = if (isLight) null else BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isLight) {
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF15803D),
+                                    Color(0xFF16A34A),
+                                    Color(0xFF22C55E)
+                                )
+                            )
+                        } else {
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    MaterialTheme.colorScheme.primaryContainer
+                                )
+                            )
+                        }
+                    )
+                    .padding(18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    SuyogSquareAppMark(
+                        size = 56.dp,
+                        cornerRadius = 16.dp,
+                        contentDescription = stringResource(R.string.cd_studio_logo)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Surface(
+                            color = if (isLight) Color.White.copy(alpha = 0.22f) else ElectricCyan.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = if (isHindi) "फैमिली-फ्रेंडली · अनलिमिटेड" else "FAMILY-FRIENDLY · UNLIMITED",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isLight) Color.White else ElectricCyan,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = strings.emptyChatTitle,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (isLight) Color.White else MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = if (isHindi) {
+                                "पढ़ाई, कहानियाँ, रेसिपी, फ़ोटो और वीडियो — सबके लिए तेज़ और सुरक्षित AI।"
+                            } else {
+                                "Fast live answers, learning, stories, art & videos — friendly for every age."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isLight) Color.White.copy(alpha = 0.92f) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Clean 2-Column Rounded Quick Studio Shortcuts
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Card(
+                onClick = onQuickPhoto,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isLight) 2.dp else 0.dp),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Image,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = if (isHindi) "AI फ़ोटो" else "AI Photo",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isHindi) "तुरंत बनाएं" else "Fast & HD",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Card(
+                onClick = onQuickVideo,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isLight) 2.dp else 0.dp),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Movie,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = if (isHindi) "AI वीडियो" else "AI Video",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (isHindi) "स्टोरी रील" else "Story Reels",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section Label for Family Starter Ideas
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.AutoAwesome,
+                contentDescription = null,
+                tint = ElectricCyan,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (isHindi) "तुरंत पूछने के आइडिया" else "Friendly Ideas to Try",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         starters.forEach { starter ->
             Card(
                 onClick = { onPickStarter(starter) },
@@ -962,17 +1498,28 @@ private fun EmptyChatStudioState(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 4.dp)
+                elevation = CardDefaults.cardElevation(defaultElevation = if (isLight) 1.dp else 0.dp),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = starter,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(14.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp)
+                ) {
+                    Text(
+                        text = starter,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -1077,14 +1624,14 @@ private fun ChatMessageBubble(
                         )
                         AssistChip(
                             onClick = onSendToImage,
-                            label = { Text(strings.navImage, style = MaterialTheme.typography.labelSmall) },
+                            label = { Text(strings.sendToPhoto, style = MaterialTheme.typography.labelSmall) },
                             leadingIcon = {
                                 Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
                         )
                         AssistChip(
                             onClick = onSendToVideo,
-                            label = { Text(strings.navVideo, style = MaterialTheme.typography.labelSmall) },
+                            label = { Text(strings.sendToVideo, style = MaterialTheme.typography.labelSmall) },
                             leadingIcon = {
                                 Icon(Icons.Filled.Movie, contentDescription = null, modifier = Modifier.size(14.dp))
                             }
@@ -1148,7 +1695,7 @@ private fun StreamingIndicatorCard(
             if (!partialText.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = partialText,
+                    text = "$partialText ▍",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1156,3 +1703,243 @@ private fun StreamingIndicatorCard(
         }
     }
 }
+
+@Composable
+private fun VoiceListeningBanner(
+    voiceState: VoiceInputUiState,
+    currentLanguage: AppLanguage,
+    onPickLanguage: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val isHindi = currentLanguage == AppLanguage.HINDI
+    val level = voiceState.rmsLevel.coerceIn(0.08f, 1f)
+    val multipliers = listOf(0.55f, 0.90f, 1.0f, 0.80f, 0.50f)
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .testTag("chat_voice_listening_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Live audio-level waveform bars
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.height(26.dp)
+            ) {
+                multipliers.forEach { weight ->
+                    val targetHeight = if (voiceState.phase == VoiceInputPhase.PROCESSING) {
+                        8.dp
+                    } else {
+                        (6f + (18f * level * weight)).dp
+                    }
+                    val animatedHeight by animateDpAsState(
+                        targetValue = targetHeight,
+                        label = "voice_bar_height"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(animatedHeight)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ElectricCyan)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = when (voiceState.phase) {
+                        VoiceInputPhase.PROCESSING ->
+                            if (isHindi) "आवाज़ समझी जा रही है…" else "Processing speech…"
+                        else ->
+                            if (isHindi) "सुन रहा है… किसी भी भाषा में बोलें" else "Listening… speak in any language"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = ElectricCyan,
+                    maxLines = 1
+                )
+                Text(
+                    text = voiceState.partialTranscript.ifBlank {
+                        "${voiceState.selectedLanguage.displayLabel} · ${voiceState.selectedLanguage.nativeHint}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+
+            AssistChip(
+                onClick = onPickLanguage,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Translate,
+                        contentDescription = stringResource(R.string.cd_voice_language),
+                        modifier = Modifier.size(15.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = if (voiceState.selectedLanguage.bcp47Tag == null) {
+                            if (isHindi) "सभी" else "All"
+                        } else {
+                            voiceState.selectedLanguage.displayLabel.substringBefore(" ")
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                modifier = Modifier.testTag("chat_voice_banner_language_button")
+            )
+
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("chat_voice_cancel_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.cd_stop_voice_input),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceLanguagePickerSheet(
+    selected: VoiceLanguageOption,
+    currentLanguage: AppLanguage,
+    onSelect: (VoiceLanguageOption) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isHindi = currentLanguage == AppLanguage.HINDI
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredOptions = remember(searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            MultiLanguageVoiceCatalog.allOptions
+        } else {
+            MultiLanguageVoiceCatalog.allOptions.filter { opt ->
+                opt.displayLabel.lowercase().contains(q) ||
+                    opt.nativeHint.lowercase().contains(q) ||
+                    (opt.bcp47Tag?.lowercase()?.contains(q) == true)
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = if (isHindi) "वॉइस भाषा चुनें (सभी भाषाएँ)" else "Voice Dictation Language (All Languages)",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = if (isHindi) {
+                    "Auto चुनकर किसी भी भाषा में बोलें, या नीचे से अपनी पसंदीदा भाषा चुनें।"
+                } else {
+                    "Keep Auto to speak in any language, or pick a specific regional or global language."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                singleLine = true,
+                placeholder = {
+                    Text(if (isHindi) "भाषा खोजें (Hindi, Marathi, English, Arabic…)" else "Search language (Hindi, Marathi, Tamil, Spanish…)")
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_language_search_input")
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(
+                    items = filteredOptions,
+                    key = { it.id },
+                    contentType = { "lang_option" }
+                ) { option ->
+                    val isSelected = option.id == selected.id
+                    Surface(
+                        onClick = { onSelect(option) },
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) ElectricCyan else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_lang_option_${option.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.displayLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = option.nativeHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = "Selected language",
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

@@ -37,7 +37,7 @@ data class CentralSoftwareUpdateConfig(
     val notificationsEnabled: Boolean,
     val deploymentStatus: DeploymentStatus = DeploymentStatus.LIVE,
     val updateDeploymentUrl: String,
-    val themePreset: String = AppThemePreset.EMERALD_AMOLED.wireValue,
+    val themePreset: String = AppThemePreset.BRIGHT_SKY_FAMILY.wireValue,
     val smoothnessPreset: String = AppSmoothnessMode.ULTRA_SMOOTH.wireValue,
     val enableUnlimitedAi: Boolean = true,
     val enableUltra4kMedia: Boolean = true,
@@ -80,7 +80,7 @@ data class PublishReleaseRequest(
     val notificationsEnabled: Boolean,
     val deploymentStatus: DeploymentStatus = DeploymentStatus.LIVE,
     val updateDeploymentUrl: String,
-    val themePreset: String = AppThemePreset.EMERALD_AMOLED.wireValue,
+    val themePreset: String = AppThemePreset.BRIGHT_SKY_FAMILY.wireValue,
     val smoothnessPreset: String = AppSmoothnessMode.ULTRA_SMOOTH.wireValue,
     val enableUnlimitedAi: Boolean = true,
     val enableUltra4kMedia: Boolean = true,
@@ -172,6 +172,67 @@ object SemVerComparator {
             isMandatoryUpdate = isMandatory,
             shouldNotifyUser = shouldNotify
         )
+    }
+
+    /**
+     * Canonical release fingerprint combining semantic version and build code (e.g. "1.5.0|6").
+     */
+    fun releaseKey(versionName: String, versionCode: Int): String {
+        val cleanVer = versionName.trim()
+        return "$cleanVer|${versionCode.coerceAtLeast(0)}"
+    }
+
+    /**
+     * Strictly decides whether a system notification should be posted for an available update.
+     * Returns true ONLY when:
+     * 1) The release is publicly deliverable & strictly newer than what the user already installed,
+     * 2) Notifications are enabled for this release (or it is mandatory), AND
+     * 3) This exact release (version + build code) has NOT already been notified or installed.
+     */
+    fun shouldPostReleaseNotification(
+        installedVersion: String,
+        installedVersionCode: Int,
+        availableVersionName: String,
+        availableVersionCode: Int,
+        notificationsEnabled: Boolean,
+        isMandatoryUpdate: Boolean,
+        lastNotifiedVersionCode: Int,
+        lastNotifiedReleaseKey: String,
+        centralConfig: CentralSoftwareUpdateConfig? = null
+    ): Boolean {
+        if (!notificationsEnabled && !isMandatoryUpdate) return false
+
+        // If a central config is attached, enforce public release availability strictly
+        if (centralConfig != null) {
+            val eval = evaluate(installedVersion, installedVersionCode, centralConfig)
+            if (!eval.isNewerAvailable || !eval.shouldNotifyUser) return false
+        } else {
+            val verHigher = isValidSemVer(availableVersionName) &&
+                compare(availableVersionName, installedVersion) > 0
+            val codeHigher = availableVersionCode > installedVersionCode
+            if (!verHigher && !codeHigher) return false
+        }
+
+        // Never notify again for an already-installed or already-notified release
+        val candidateKey = releaseKey(availableVersionName, availableVersionCode)
+        if (lastNotifiedReleaseKey.isNotBlank() && lastNotifiedReleaseKey.equals(candidateKey, ignoreCase = true)) {
+            return false
+        }
+
+        val lastNotifiedVer = lastNotifiedReleaseKey.substringBefore('|', "")
+        val strictlyHigherVerThanNotified = isValidSemVer(availableVersionName) &&
+            isValidSemVer(lastNotifiedVer) &&
+            compare(availableVersionName, lastNotifiedVer) > 0
+        val strictlyHigherCodeThanNotified = availableVersionCode > lastNotifiedVersionCode
+
+        if (!strictlyHigherCodeThanNotified && !strictlyHigherVerThanNotified) {
+            return false
+        }
+
+        // Also block if available build is <= what's already installed AND version isn't strictly newer
+        val installedAlreadyCoversIt = availableVersionCode <= installedVersionCode &&
+            !(isValidSemVer(availableVersionName) && compare(availableVersionName, installedVersion) > 0)
+        return !installedAlreadyCoversIt
     }
 
     fun todayDateLabel(): String =

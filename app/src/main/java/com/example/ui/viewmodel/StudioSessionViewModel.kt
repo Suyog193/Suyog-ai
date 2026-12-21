@@ -7,9 +7,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.ai.AIOrchestrator
+import com.example.ai.AIType
 import com.example.core.FirestoreErrorHandler
 import com.example.data.ai.GeminiAiService
 import com.example.data.ai.MultiEngineChatService
+import com.example.data.ai.intelligence.ChatCreationIntentRouter
+import com.example.data.ai.intelligence.ChatCreationSuggestion
+import com.example.data.ai.intelligence.ChatPerformanceOptimizer
 import com.example.data.local.GuestFeatureType
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.WorkspaceStateStorage
@@ -83,7 +88,8 @@ class StudioSessionViewModel(
     private val aiService: GeminiAiService,
     private val workspaceStore: WorkspaceStateStorage,
     private val isGuestMode: Boolean = false,
-    private val guestQuotaManager: GuestQuotaManager? = null
+    private val guestQuotaManager: GuestQuotaManager? = null,
+    private val aiOrchestrator: AIOrchestrator? = null
 ) : ViewModel() {
 
     private val _activeSessionId = MutableStateFlow(workspaceStore.getLastSessionId())
@@ -115,6 +121,10 @@ class StudioSessionViewModel(
     private val _enhancerState = MutableStateFlow(PromptEnhancerUiModel())
     val enhancerState: StateFlow<PromptEnhancerUiModel> = _enhancerState.asStateFlow()
 
+    private val _activeChatCreationSuggestion = MutableStateFlow<ChatCreationSuggestion?>(null)
+    val activeChatCreationSuggestion: StateFlow<ChatCreationSuggestion?> =
+        _activeChatCreationSuggestion.asStateFlow()
+
     private val _autoSetupCompleted = MutableStateFlow(isGuestMode)
     val autoSetupCompleted: StateFlow<Boolean> = _autoSetupCompleted.asStateFlow()
 
@@ -124,12 +134,20 @@ class StudioSessionViewModel(
     private val _ephemeralMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
 
     private var saveChatDraftJob: Job? = null
+    private var activeChatJob: Job? = null
 
     fun clearGuestLimitPrompt() {
         _guestLimitPromptFeature.value = null
     }
 
-    private fun checkGuestGate(@Suppress("UNUSED_PARAMETER") feature: GuestFeatureType): Boolean = true
+    private fun checkGuestGate(feature: GuestFeatureType): Boolean {
+        if (!isGuestMode || guestQuotaManager == null) return true
+        if (!guestQuotaManager.canUseFeatureInGuestMode()) {
+            _guestLimitPromptFeature.value = feature
+            return false
+        }
+        return true
+    }
 
     private fun isSessionStillActive(): Boolean =
         if (isGuestMode) true else Firebase.auth.currentUser?.uid == currentUserId
@@ -293,6 +311,8 @@ class StudioSessionViewModel(
     }
 
     fun selectSession(session: ChatSession) {
+        activeChatJob?.cancel()
+        activeChatJob = null
         _ephemeralMessages.value = emptyList()
         _activeSessionId.value = session.id
         workspaceStore.saveLastSessionId(session.id)
@@ -300,13 +320,41 @@ class StudioSessionViewModel(
         _workspaceMode.value = restoredMode
         workspaceStore.saveLastWorkspaceMode(restoredMode)
         _chatStreamState.value = ChatStreamUiState.Idle
+        _activeChatCreationSuggestion.value = null
     }
 
     fun startNewSession() {
+        activeChatJob?.cancel()
+        activeChatJob = null
         _ephemeralMessages.value = emptyList()
         _activeSessionId.value = null
         workspaceStore.saveLastSessionId(null)
         _chatStreamState.value = ChatStreamUiState.Idle
+        _activeChatCreationSuggestion.value = null
+    }
+
+    fun cancelActiveChatGeneration() {
+        val currentPartial = (_chatStreamState.value as? ChatStreamUiState.Streaming)?.partialText?.trim().orEmpty()
+        activeChatJob?.cancel()
+        activeChatJob = null
+        if (currentPartial.isNotEmpty()) {
+            _ephemeralMessages.update {
+                it + ChatMessage(
+                    id = "local_stopped_${System.currentTimeMillis()}",
+                    sessionId = _activeSessionId.value.orEmpty(),
+                    role = "model",
+                    text = "$currentPartial\n\n_(Stopped)_",
+                    hasImageAttachment = false,
+                    modelUsed = _lastModelUsed.value,
+                    createdAt = Timestamp.now()
+                )
+            }
+        }
+        _chatStreamState.value = ChatStreamUiState.Idle
+    }
+
+    fun clearChatCreationSuggestion() {
+        _activeChatCreationSuggestion.value = null
     }
 
     fun openVaultCreation(creationId: String) {
@@ -400,10 +448,15 @@ class StudioSessionViewModel(
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return
         if (!checkGuestGate(GuestFeatureType.CHAT)) return
+        if (!ChatPerformanceOptimizer.tryAcquireDedupToken("chat", "$trimmed:${attachedImage != null}")) {
+            return
+        }
 
+        // Cancel any previous in-flight chat stream cleanly when user sends a new request
+        activeChatJob?.cancel()
         updateChatDraft("")
 
-        viewModelScope.launch {
+        activeChatJob = viewModelScope.launch {
             _chatStreamState.value = ChatStreamUiState.Loading
             val mode = _workspaceMode.value
             val existingMessages = (messagesState.value as? DataUiState.Success)?.data.orEmpty()
@@ -420,6 +473,15 @@ class StudioSessionViewModel(
             )
             // Show user's message instantly with zero Firestore round-trip delay
             _ephemeralMessages.update { it + localUserMessage }
+
+            // MODULE 6: Detect structured Image/Video creation or follow-up visual edit intent
+            ChatCreationIntentRouter.detectCreationSuggestion(
+                userMessage = trimmed,
+                recentMessages = existingMessages,
+                lastCreationContext = _activeChatCreationSuggestion.value
+            )?.let { suggestion ->
+                _activeChatCreationSuggestion.value = suggestion
+            }
 
             try {
                 val activeEngine = _selectedChatEngine.value
@@ -460,17 +522,20 @@ class StudioSessionViewModel(
                     }
 
                     val aiDeferred = async {
-                        multiEngineChatService.streamOrFetchChatTurn(
-                            engine = activeEngine,
-                            mode = mode,
-                            historyMessages = existingMessages,
-                            userPrompt = trimmed,
-                            attachedImage = attachedImage,
-                            preferredLanguage = preferredLanguage,
-                            onChunk = { accumulated ->
-                                _chatStreamState.value = ChatStreamUiState.Streaming(accumulated)
-                            }
-                        )
+                        val runChat: suspend () -> com.example.data.ai.AiTextResult = {
+                            multiEngineChatService.streamOrFetchChatTurn(
+                                engine = activeEngine,
+                                mode = mode,
+                                historyMessages = existingMessages,
+                                userPrompt = trimmed,
+                                attachedImage = attachedImage,
+                                preferredLanguage = preferredLanguage,
+                                onChunk = { accumulated ->
+                                    _chatStreamState.value = ChatStreamUiState.Streaming(accumulated)
+                                }
+                            )
+                        }
+                        aiOrchestrator?.runManaged(AIType.CHAT) { runChat() } ?: runChat()
                     }
 
                     val aiOut = aiDeferred.await()
@@ -592,7 +657,8 @@ class StudioSessionViewModel(
             aiService: GeminiAiService,
             workspaceStore: WorkspaceStateStorage,
             isGuestMode: Boolean = false,
-            guestQuotaManager: GuestQuotaManager? = null
+            guestQuotaManager: GuestQuotaManager? = null,
+            aiOrchestrator: AIOrchestrator? = null
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 StudioSessionViewModel(
@@ -601,7 +667,8 @@ class StudioSessionViewModel(
                     aiService = aiService,
                     workspaceStore = workspaceStore,
                     isGuestMode = isGuestMode,
-                    guestQuotaManager = guestQuotaManager
+                    guestQuotaManager = guestQuotaManager,
+                    aiOrchestrator = aiOrchestrator
                 )
             }
         }

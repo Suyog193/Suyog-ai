@@ -41,10 +41,10 @@ import com.example.ui.theme.StudioSuccess
 import com.example.ui.theme.StudioViolet
 
 /**
- * Mandatory Google Sign-In upgrade gate displayed as soon as a Guest user hits
- * 8 AI Chat uses, 8 AI Photos, or 8 AI Videos. Prevents further guest generation
- * until Google Sign-In completes and reassures the user that all local guest
- * chats, photos, and videos will automatically sync to their Google account.
+ * Mandatory Google Sign-In upgrade gate displayed as soon as a Guest user finishes
+ * their 3 total free Guest Mode uses across AI Chat, Photo, and Video.
+ * Prevents further guest usage until Google Sign-In completes and reassures the user
+ * that all local guest chats, photos, and videos will automatically sync to their Google account.
  */
 @Composable
 fun GuestLimitReachedDialog(
@@ -56,16 +56,19 @@ fun GuestLimitReachedDialog(
     onContinueWithGoogle: () -> Unit
 ) {
     val isHindi = currentLanguage == AppLanguage.HINDI
-    val maxedFeature = quotaStatus.reachedLimitFeature ?: triggeredFeature ?: GuestFeatureType.CHAT
+    val maxTotal = quotaStatus.maxTotalUses
+    val usedTotal = quotaStatus.totalUses.coerceAtMost(maxTotal)
+    val lastFeature = triggeredFeature ?: quotaStatus.reachedLimitFeature
 
-    val featureLabel = when (maxedFeature) {
-        GuestFeatureType.CHAT -> if (isHindi) "AI चैटबॉट" else "AI Chatbot"
-        GuestFeatureType.PHOTO -> if (isHindi) "AI फ़ोटो जनरेटर" else "AI Photo Generator"
-        GuestFeatureType.VIDEO -> if (isHindi) "AI वीडियो जनरेटर" else "AI Video Generator"
+    val featureHint = when (lastFeature) {
+        GuestFeatureType.CHAT -> if (isHindi) "AI चैट" else "AI Chat"
+        GuestFeatureType.PHOTO -> if (isHindi) "AI फ़ोटो" else "AI Photo"
+        GuestFeatureType.VIDEO -> if (isHindi) "AI वीडियो" else "AI Video"
+        null -> if (isHindi) "गेस्ट मोड" else "Guest Mode"
     }
 
     AlertDialog(
-        onDismissRequest = { /* Hard gate: user must sign in with Google to continue */ },
+        onDismissRequest = { /* Hard gate: user must sign in with Google after 3 guest uses */ },
         properties = DialogProperties(
             dismissOnBackPress = false,
             dismissOnClickOutside = false
@@ -91,9 +94,9 @@ fun GuestLimitReachedDialog(
         title = {
             Text(
                 text = if (isHindi) {
-                    "गेस्ट मोड सीमा पूरी (8/8)"
+                    "गेस्ट मोड पूरा हुआ ($usedTotal/$maxTotal)"
                 } else {
-                    "Guest Limit Reached (8/8)"
+                    "Guest Mode Limit Reached ($usedTotal/$maxTotal)"
                 },
                 style = MaterialTheme.typography.titleLarge,
                 textAlign = TextAlign.Center,
@@ -110,16 +113,16 @@ fun GuestLimitReachedDialog(
             ) {
                 Text(
                     text = if (isHindi) {
-                        "आपने गेस्ट मोड में $featureLabel के 8 फ्री उपयोग पूरे कर लिए हैं। आगे इस्तेमाल जारी रखने के लिए अभी Google से लॉगिन करें।"
+                        "गेस्ट मोड में आप सिर्फ़ $maxTotal बार ही इस्तेमाल कर सकते हैं (आखिरी उपयोग: $featureHint)। आगे अनलिमिटेड इस्तेमाल के लिए सीधे Google से साइन-इन करें।"
                     } else {
-                        "You have completed your 8 free Guest Mode uses on $featureLabel. Sign in with Google now to keep creating without limits."
+                        "Guest Mode is limited to $maxTotal total uses (latest: $featureHint). Sign in with Google now to continue with unlimited access."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
-                // Compact 3-feature quota summary
+                // Compact 3-feature breakdown pills
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -127,19 +130,19 @@ fun GuestLimitReachedDialog(
                     QuotaMetricPill(
                         label = if (isHindi) "चैट" else "Chat",
                         used = quotaStatus.chatUses,
-                        max = quotaStatus.maxUsesPerFeature,
+                        isTotalExhausted = quotaStatus.isLimitReached,
                         modifier = Modifier.weight(1f)
                     )
                     QuotaMetricPill(
                         label = if (isHindi) "फ़ोटो" else "Photo",
                         used = quotaStatus.photoUses,
-                        max = quotaStatus.maxUsesPerFeature,
+                        isTotalExhausted = quotaStatus.isLimitReached,
                         modifier = Modifier.weight(1f)
                     )
                     QuotaMetricPill(
                         label = if (isHindi) "वीडियो" else "Video",
                         used = quotaStatus.videoUses,
-                        max = quotaStatus.maxUsesPerFeature,
+                        isTotalExhausted = quotaStatus.isLimitReached,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -164,9 +167,9 @@ fun GuestLimitReachedDialog(
                         )
                         Text(
                             text = if (isHindi) {
-                                "आपकी पूरी गेस्ट हिस्ट्री (चैट, फ़ोटो और वीडियो) अपने आप आपकी Google ID में सिंक होकर दिखेगी — जिसे आप फिर से देख, इस्तेमाल और एडिट कर सकते हैं।"
+                                "आपकी पूरी गेस्ट हिस्ट्री (चैट, फ़ोटो और वीडियो) अपने आप आपकी Google ID में सिंक हो जाएगी और आगे अनलिमिटेड उपयोग मिलेगा।"
                             } else {
-                                "Your entire Guest history (chats, photos & videos) will automatically sync into your Google account so you can view, reuse, and edit everything."
+                                "All your Guest chats, photos, and videos will automatically sync to your Google account with unlimited access."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
@@ -217,7 +220,7 @@ fun GuestLimitReachedDialog(
                     )
                 } else {
                     Text(
-                        text = if (isHindi) "Google से लॉगिन करें और हिस्ट्री सिंक करें" else "Continue with Google & Sync History",
+                        text = if (isHindi) "Google से साइन-इन करें" else "Continue with Google",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     )
                 }
@@ -230,13 +233,12 @@ fun GuestLimitReachedDialog(
 fun QuotaMetricPill(
     label: String,
     used: Int,
-    max: Int,
+    isTotalExhausted: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val exhausted = used >= max
-    val accent = if (exhausted) KineticMagenta else ElectricCyan
+    val accent = if (isTotalExhausted && used > 0) KineticMagenta else ElectricCyan
     Surface(
-        color = accent.copy(alpha = if (exhausted) 0.18f else 0.10f),
+        color = accent.copy(alpha = if (isTotalExhausted && used > 0) 0.16f else 0.10f),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = modifier
@@ -251,7 +253,7 @@ fun QuotaMetricPill(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "${used.coerceAtMost(max)}/$max",
+                text = "$used",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                 color = accent
             )

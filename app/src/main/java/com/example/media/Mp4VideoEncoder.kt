@@ -19,6 +19,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
 import android.view.Surface
+import androidx.core.graphics.scale
 import androidx.core.graphics.toColorInt
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.CameraMotion
@@ -51,12 +52,12 @@ data class RenderSceneInput(
  */
 object Mp4VideoEncoder {
 
-    private const val FPS_STANDARD = 24
-    private const val FPS_HIGH_RES = 20
+    private const val FPS_STANDARD = 30
+    private const val FPS_HIGH_RES = 24
     private const val I_FRAME_INTERVAL = 1
     private const val DRAIN_TIMEOUT_US = 6_000L
     private const val MAX_EOS_EMPTY_DRAINS = 250
-    private const val SAFE_FALLBACK_BITRATE_BPS = 2_800_000
+    private const val SAFE_FALLBACK_BITRATE_BPS = 3_500_000
 
     suspend fun encodeStoryboardToMp4(
         scenes: List<RenderSceneInput>,
@@ -163,7 +164,7 @@ object Mp4VideoEncoder {
                 prepared.add(src)
             } else {
                 val scaled = try {
-                    Bitmap.createScaledBitmap(src, outW, outH, true)
+                    src.scale(outW, outH)
                 } catch (_: OutOfMemoryError) {
                     src
                 }
@@ -361,7 +362,9 @@ object Mp4VideoEncoder {
 
                     val canvas = try {
                         inputSurface.lockHardwareCanvas()
-                    } catch (_: Throwable) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                         inputSurface.lockCanvas(null)
                     }
                     try {
@@ -401,12 +404,20 @@ object Mp4VideoEncoder {
                         // Soft radial cinema vignette
                         canvas.drawRect(fullRect, vignettePaint)
 
-                        // Sleek glassmorphic subtitle bar
-                        if (includeCaptions && input.scene.caption.isNotBlank()) {
+                        // Sleek glassmorphic multi-subject dialogue & BGM subtitle bar
+                        val activeSubtitleText = if (input.scene.dialogueLines.isNotEmpty()) {
+                            val dIdx = (t * input.scene.dialogueLines.size)
+                                .toInt()
+                                .coerceIn(0, input.scene.dialogueLines.lastIndex)
+                            input.scene.dialogueLines[dIdx].formattedSubtitle()
+                        } else {
+                            input.scene.caption
+                        }
+                        if (includeCaptions && activeSubtitleText.isNotBlank()) {
                             canvas.drawRect(0f, scrimTop, width.toFloat(), height.toFloat(), scrimPaint)
                             val paddingX = width * 0.055f
                             val maxTextWidth = width - (paddingX * 2f) - 28f
-                            val wrappedLines = wrapCaptionLines(input.scene.caption, maxTextWidth, captionPaint)
+                            val wrappedLines = wrapCaptionLines(activeSubtitleText, maxTextWidth, captionPaint)
                             val lineHeight = captionPaint.textSize * 1.24f
                             val boxHeight = tagPaint.textSize + (wrappedLines.size * lineHeight) + 28f
                             val boxBottom = height * 0.94f
@@ -419,7 +430,8 @@ object Mp4VideoEncoder {
 
                             val textStartX = paddingX + 26f
                             val tagY = boxTop + tagPaint.textSize + 10f
-                            canvas.drawText(shotLabel, textStartX, tagY, tagPaint)
+                            val headerBadge = "$shotLabel · ♫ ${input.scene.bgmMood.labelEn.uppercase(Locale.US)}"
+                            canvas.drawText(headerBadge, textStartX, tagY, tagPaint)
 
                             val firstLineY = tagY + lineHeight
                             wrappedLines.forEachIndexed { idx, line ->

@@ -20,24 +20,38 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -56,16 +71,21 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auth.AuthStartupRouter
+import com.example.auth.RootScreenStage
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOut
 import com.example.auth.switchGoogleAccount
+import com.example.core.DisplayRefreshRateManager
+import com.example.core.StudioCrashGuard
 import com.example.core.configureAppCheck
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.LocalGuestStudioRepository
 import com.example.data.local.WorkspacePreferencesStore
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSmoothnessMode
+import com.example.data.model.AppTheme
 import com.example.data.model.AppThemePreset
 import com.example.data.repository.AppAnalyticsRepository
 import com.example.data.repository.GuestToGoogleSyncMigrator
@@ -81,6 +101,8 @@ import com.example.ui.theme.AuthCanvasBg
 import com.example.ui.theme.AuthTextMuted
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.SuyogStudioTheme
+import com.example.ui.theme.paletteForThemePreset
+import com.example.ui.theme.resolveStudioPalette
 import com.example.update.AppSoftwareUpdateManager
 import com.example.update.SemVerComparator
 import com.example.update.SoftwareUpdateUiState
@@ -95,18 +117,33 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val _openSoftwareUpdateFromNotification = MutableStateFlow(false)
+    @Volatile
+    private var activeSmoothnessMode: AppSmoothnessMode = AppSmoothnessMode.ULTRA_SMOOTH
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before any UI or ViewModels.
+        // STEP 1: Install crash diagnostics guard & configure Firebase App Check before UI/ViewModels.
+        StudioCrashGuard.install(applicationContext)
         configureAppCheck(this, intent)
         StudioNotificationHelper.ensureUpdateChannel(this)
         handleNotificationIntent(intent)
 
+        // Ensure GPU hardware-accelerated rendering pipeline across all OEM ROMs.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        )
+
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            ),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT
+            )
         )
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -127,6 +164,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    fun syncSmoothnessMode(mode: AppSmoothnessMode) {
+        activeSmoothnessMode = mode
+        DisplayRefreshRateManager.applyPreferredRefreshRate(this, mode)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-apply peak supported refresh rate (40–244Hz) because some OEMs reset to 60Hz after resume.
+        DisplayRefreshRateManager.applyPreferredRefreshRate(this, activeSmoothnessMode)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            DisplayRefreshRateManager.applyPreferredRefreshRate(this, activeSmoothnessMode)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -141,35 +196,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class RootScreenStage {
-    GOOGLE_WORKSPACE,
-    RESTORING_SESSION,
-    GUEST_WORKSPACE,
-    AUTH_SCREEN
-}
-
 private fun applyPreferredRefreshRate(activity: ComponentActivity, mode: AppSmoothnessMode) {
-    try {
-        val window = activity.window ?: return
-        val params = window.attributes
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val display = activity.display
-            if (mode == AppSmoothnessMode.ULTRA_SMOOTH && display != null) {
-                val active = display.mode
-                val best = display.supportedModes
-                    .filter { it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight }
-                    .maxByOrNull { it.refreshRate }
-                if (best != null && params.preferredDisplayModeId != best.modeId) {
-                    params.preferredDisplayModeId = best.modeId
-                    window.attributes = params
-                }
-            } else if (params.preferredDisplayModeId != 0) {
-                params.preferredDisplayModeId = 0
-                window.attributes = params
-            }
-        }
-    } catch (_: Exception) {
-        // Non-fatal on emulators or locked displays
+    if (activity is MainActivity) {
+        activity.syncSmoothnessMode(mode)
+    } else {
+        DisplayRefreshRateManager.applyPreferredRefreshRate(activity, mode)
     }
 }
 
@@ -187,6 +218,25 @@ private fun SuyogStudioRoot(
     val localGuestRepo = remember(context) { LocalGuestStudioRepository(context) }
     val firestoreRepo = remember(context) { StudioFirestoreRepository(context) }
     val analyticsRepo = remember(context) { AppAnalyticsRepository(context) }
+    val monetizationRepo = remember(context) { com.example.data.repository.MonetizationRepository(context) }
+    val playBillingManager = remember(context, monetizationRepo) {
+        com.example.billing.PlayBillingManager(
+            context = context,
+            scope = scope,
+            onVerifiedPurchase = { verified ->
+                monetizationRepo.recordVerifiedPurchase(verified)
+            }
+        )
+    }
+    DisposableEffect(playBillingManager) {
+        onDispose { playBillingManager.dispose() }
+    }
+    LaunchedEffect(playBillingManager) {
+        playBillingManager.startConnection()
+    }
+    val playBillingState by playBillingManager.state.collectAsStateWithLifecycle()
+    var userEntitlement by remember { mutableStateOf(com.example.data.repository.UserEntitlement()) }
+    var ownerRevenueSummary by remember { mutableStateOf<com.example.data.repository.OwnerRevenueSummary?>(null) }
     val deviceInstallId = remember(workspacePrefs) { workspacePrefs.getOrCreateDeviceInstallId() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val guestQuotaStatus by guestQuotaManager.quotaState.collectAsStateWithLifecycle()
@@ -214,6 +264,7 @@ private fun SuyogStudioRoot(
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var isSigningOut by remember { mutableStateOf(false) }
     var appLanguage by remember { mutableStateOf(workspacePrefs.getAppLanguage()) }
+    var appTheme by remember { mutableStateOf(workspacePrefs.getAppTheme()) }
     var smoothnessMode by remember { mutableStateOf(workspacePrefs.getSmoothnessMode()) }
     var hapticsEnabled by remember { mutableStateOf(workspacePrefs.isHapticsEnabled()) }
     var autoCheckUpdates by remember { mutableStateOf(workspacePrefs.isAutoCheckUpdatesEnabled()) }
@@ -258,16 +309,12 @@ private fun SuyogStudioRoot(
         }
     }
 
-    // Prompt Android 13+ notification permission once right after splash so users receive updates & live count
+    // Sync notification state without popping external OS permission dialogs on startup
+    // (software update popups are shown strictly inside Suyog AI Studio)
     LaunchedEffect(showIntroSplash) {
         if (showIntroSplash) return@LaunchedEffect
-        val enabledNow = StudioNotificationHelper.areNotificationsEnabled(context)
-        notificationsPermissionGranted = enabledNow
-        if (!enabledNow && !promptedNotificationsOnce && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            promptedNotificationsOnce = true
-            kotlinx.coroutines.delay(400L)
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        notificationsPermissionGranted = StudioNotificationHelper.areNotificationsEnabled(context)
+        StudioNotificationHelper.cancelSoftwareUpdateNotification(context)
     }
 
     val isVerifiedOwner = remember(currentUser, isSigningOut) {
@@ -280,10 +327,29 @@ private fun SuyogStudioRoot(
         applyPreferredRefreshRate(activity, smoothnessMode)
     }
 
-    // Notification-triggered live user presence heartbeat (counts any user as soon as Notifications are ON — no login required)
-    LaunchedEffect(showIntroSplash, currentUser?.uid, notificationsPermissionGranted, appliedRelease.versionCode) {
-        if (showIntroSplash || !notificationsPermissionGranted) return@LaunchedEffect
+    // Live user presence heartbeat while the app is open — ONLY active when user has turned ON app notifications
+    LaunchedEffect(
+        showIntroSplash,
+        notificationsPermissionGranted,
+        currentUser?.uid,
+        isSigningOut,
+        appliedRelease.versionCode
+    ) {
+        if (showIntroSplash) return@LaunchedEffect
         val signedInNow = currentUser != null && !isSigningOut
+        if (!notificationsPermissionGranted) {
+            if (workspacePrefs.hasRegisteredDeviceInstall()) {
+                analyticsRepo.recordHeartbeat(
+                    deviceId = deviceInstallId,
+                    online = false,
+                    signedIn = signedInNow,
+                    appVersion = softwareUpdateManager.effectiveVersionName(),
+                    notificationsEnabled = false,
+                    alreadyRegistered = true
+                )
+            }
+            return@LaunchedEffect
+        }
         while (true) {
             analyticsRepo.recordHeartbeat(
                 deviceId = deviceInstallId,
@@ -305,14 +371,14 @@ private fun SuyogStudioRoot(
                 Lifecycle.Event.ON_RESUME -> {
                     val notifNow = StudioNotificationHelper.areNotificationsEnabled(context)
                     notificationsPermissionGranted = notifNow
-                    if (notifNow) {
+                    if (!showIntroSplash && (notifNow || workspacePrefs.hasRegisteredDeviceInstall())) {
                         scope.launch {
                             analyticsRepo.recordHeartbeat(
                                 deviceId = deviceInstallId,
-                                online = true,
+                                online = notifNow,
                                 signedIn = signedInNow,
                                 appVersion = softwareUpdateManager.effectiveVersionName(),
-                                notificationsEnabled = true,
+                                notificationsEnabled = notifNow,
                                 alreadyRegistered = workspacePrefs.hasRegisteredDeviceInstall(),
                                 onRegistered = { workspacePrefs.markDeviceInstallRegistered() }
                             )
@@ -320,17 +386,20 @@ private fun SuyogStudioRoot(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    if (StudioNotificationHelper.areNotificationsEnabled(context)) {
+                    val notifNow = StudioNotificationHelper.areNotificationsEnabled(context)
+                    if (notifNow || workspacePrefs.hasRegisteredDeviceInstall()) {
                         scope.launch {
-                            analyticsRepo.recordHeartbeat(
-                                deviceId = deviceInstallId,
-                                online = false,
-                                signedIn = signedInNow,
-                                appVersion = softwareUpdateManager.effectiveVersionName(),
-                                notificationsEnabled = true,
-                                alreadyRegistered = workspacePrefs.hasRegisteredDeviceInstall(),
-                                onRegistered = { workspacePrefs.markDeviceInstallRegistered() }
-                            )
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                analyticsRepo.recordHeartbeat(
+                                    deviceId = deviceInstallId,
+                                    online = false,
+                                    signedIn = signedInNow,
+                                    appVersion = softwareUpdateManager.effectiveVersionName(),
+                                    notificationsEnabled = notifNow,
+                                    alreadyRegistered = workspacePrefs.hasRegisteredDeviceInstall(),
+                                    onRegistered = { workspacePrefs.markDeviceInstallRegistered() }
+                                )
+                            }
                         }
                     }
                 }
@@ -343,23 +412,10 @@ private fun SuyogStudioRoot(
         }
     }
 
-    // Fire a native Android notification when a newer owner-published update arrives
-    LaunchedEffect(softwareUpdateState, notificationsPermissionGranted, appLanguage) {
-        val available = softwareUpdateState as? SoftwareUpdateUiState.UpdateAvailable ?: return@LaunchedEffect
-        if (!notificationsPermissionGranted) return@LaunchedEffect
-        if (!available.notificationsEnabled && !available.isMandatoryUpdate) return@LaunchedEffect
-        val lastNotifiedCode = workspacePrefs.getLastNotifiedUpdateVersionCode()
-        if (available.availableVersionCode > lastNotifiedCode) {
-            val posted = StudioNotificationHelper.showSoftwareUpdateNotification(
-                context = context,
-                versionName = available.latestVersionName,
-                releaseNotes = available.releaseNotes,
-                isHindi = appLanguage == AppLanguage.HINDI
-            )
-            if (posted) {
-                workspacePrefs.saveLastNotifiedUpdateVersionCode(available.availableVersionCode)
-            }
-        }
+    // Keep update notifications strictly IN-APP ONLY (SoftwareUpdateNotificationDialog inside StudioShell);
+    // never post external Android OS status-bar/lock-screen notifications for software updates.
+    LaunchedEffect(softwareUpdateState) {
+        StudioNotificationHelper.cancelSoftwareUpdateNotification(context)
     }
 
     // Strictly Owner-Only real-time stream of Total Installs, Notifications-ON & Active Live Users
@@ -375,6 +431,29 @@ private fun SuyogStudioRoot(
         }
     }
 
+    // Current signed-in user's Pro Plan & AI Credit entitlement stream
+    LaunchedEffect(currentUser?.uid, isSigningOut) {
+        val uid = currentUser?.uid
+        if (uid.isNullOrBlank() || isSigningOut) {
+            userEntitlement = com.example.data.repository.UserEntitlement()
+            return@LaunchedEffect
+        }
+        monetizationRepo.observeCurrentUserEntitlement(uid).collect { entitlement ->
+            userEntitlement = entitlement
+        }
+    }
+
+    // Strictly Owner-Only real-time verified Google Play revenue & orders stream
+    LaunchedEffect(isVerifiedOwner) {
+        if (!isVerifiedOwner) {
+            ownerRevenueSummary = null
+            return@LaunchedEffect
+        }
+        monetizationRepo.observeOwnerRevenueSummary().collect { summary ->
+            ownerRevenueSummary = summary
+        }
+    }
+
     // Defer background update check until the 4s entrance animation finishes so startup stays 60/120fps
     LaunchedEffect(autoCheckUpdates, showIntroSplash) {
         if (!autoCheckUpdates || showIntroSplash) return@LaunchedEffect
@@ -385,20 +464,20 @@ private fun SuyogStudioRoot(
     val hasSavedGoogleAccount = remember {
         !workspacePrefs.getSavedAccountEmail().isNullOrBlank()
     }
-    // Returning Google users auto-restore their saved Google account;
-    // fresh users automatically enter Guest Mode with zero manual setup friction.
-    val shouldAttemptSilentRestore = remember {
-        Firebase.auth.currentUser == null &&
-            !workspacePrefs.wasExplicitlySignedOut() &&
-            hasSavedGoogleAccount
+    var wasExplicitlySignedOut by remember {
+        mutableStateOf(workspacePrefs.wasExplicitlySignedOut())
     }
-    var isGuestMode by remember {
-        mutableStateOf(
-            Firebase.auth.currentUser == null &&
-                !workspacePrefs.wasExplicitlySignedOut() &&
-                !hasSavedGoogleAccount
+    // Once a user signs in with Google, skip the Auth/Guest choice page on future launches
+    // (auto-restoring silently if Firebase cache is cold) unless they explicitly sign out.
+    // Fresh users & logged-out users always see Google Sign-In + Guest Mode right after entrance.
+    val shouldAttemptSilentRestore = remember {
+        AuthStartupRouter.shouldAttemptSilentGoogleRestore(
+            hasActiveFirebaseUser = Firebase.auth.currentUser != null,
+            hasSavedGoogleAccount = hasSavedGoogleAccount,
+            wasExplicitlySignedOut = wasExplicitlySignedOut
         )
     }
+    var isGuestMode by rememberSaveable { mutableStateOf(false) }
     var isRestoringSession by remember { mutableStateOf(shouldAttemptSilentRestore) }
     var autoRestoreDismissed by remember { mutableStateOf(false) }
 
@@ -409,6 +488,7 @@ private fun SuyogStudioRoot(
             if (user != null) {
                 isGuestMode = false
                 isRestoringSession = false
+                wasExplicitlySignedOut = false
                 workspacePrefs.saveSignedInAccount(
                     email = user.email,
                     displayName = user.displayName
@@ -445,8 +525,8 @@ private fun SuyogStudioRoot(
 
     // Automatic zero-flash session restore for returning Google users
     // whose Firebase cache isn't warm yet and who have NOT explicitly signed out.
-    LaunchedEffect(shouldAttemptSilentRestore) {
-        if (!shouldAttemptSilentRestore) return@LaunchedEffect
+    LaunchedEffect(shouldAttemptSilentRestore, showIntroSplash) {
+        if (!shouldAttemptSilentRestore || showIntroSplash) return@LaunchedEffect
         // Brief delay past first frame commit so SurfaceSyncGroup never times out.
         kotlinx.coroutines.delay(150L)
         if (autoRestoreDismissed) return@LaunchedEffect
@@ -454,6 +534,7 @@ private fun SuyogStudioRoot(
             currentUser = Firebase.auth.currentUser
             isGuestMode = false
             isRestoringSession = false
+            wasExplicitlySignedOut = false
             return@LaunchedEffect
         }
         attemptAutoSignIn(
@@ -469,6 +550,7 @@ private fun SuyogStudioRoot(
                 currentUser = user
                 isGuestMode = false
                 isRestoringSession = false
+                wasExplicitlySignedOut = false
             },
             onUnauthenticated = {
                 isRestoringSession = false
@@ -478,16 +560,47 @@ private fun SuyogStudioRoot(
     }
 
     val localizedStrings = remember(appLanguage) { StudioStrings.forLanguage(appLanguage) }
+    val isSystemDark = isSystemInDarkTheme()
+    val activePalette = remember(appTheme, appliedRelease.themePreset, isSystemDark) {
+        resolveStudioPalette(
+            appTheme = appTheme,
+            themePreset = appliedRelease.themePreset,
+            isSystemDark = isSystemDark
+        )
+    }
+    val hostView = LocalView.current
+    SideEffect {
+        val controller = WindowCompat.getInsetsController(activity.window, hostView)
+        controller.isAppearanceLightStatusBars = activePalette.isLight
+        controller.isAppearanceLightNavigationBars = activePalette.isLight
+    }
 
-    SuyogStudioTheme(themePreset = appliedRelease.themePreset) {
+    val installedVersionName = remember(
+        appliedRelease.versionName,
+        appliedRelease.versionCode,
+        softwareUpdateState
+    ) {
+        softwareUpdateManager.effectiveVersionName()
+    }
+    val installedVersionCode = remember(
+        appliedRelease.versionCode,
+        softwareUpdateState
+    ) {
+        softwareUpdateManager.effectiveVersionCode()
+    }
+
+    SuyogStudioTheme(
+        themePreset = appliedRelease.themePreset,
+        appTheme = appTheme
+    ) {
         CompositionLocalProvider(LocalStudioStrings provides localizedStrings) {
             val signedInUser = if (isSigningOut) null else currentUser
-            val currentStage = when {
-                signedInUser != null -> RootScreenStage.GOOGLE_WORKSPACE
-                isRestoringSession -> RootScreenStage.RESTORING_SESSION
-                isGuestMode -> RootScreenStage.GUEST_WORKSPACE
-                else -> RootScreenStage.AUTH_SCREEN
-            }
+            val currentStage = AuthStartupRouter.resolveRootStage(
+                hasActiveGoogleUser = currentUser != null,
+                isSigningOut = isSigningOut,
+                isRestoringSession = isRestoringSession,
+                isGuestModeActive = isGuestMode
+            )
 
             Box(modifier = Modifier.fillMaxSize()) {
                 AnimatedContent(
@@ -526,6 +639,7 @@ private fun SuyogStudioRoot(
                                     accountEmail = user.email?.takeIf { it.isNotBlank() }
                                         ?: workspacePrefs.getSavedAccountEmail().orEmpty(),
                                     currentLanguage = appLanguage,
+                                    selectedAppTheme = appTheme,
                                     activeThemePreset = appliedRelease.themePreset,
                                     smoothnessMode = smoothnessMode,
                                     hapticsEnabled = hapticsEnabled,
@@ -534,11 +648,21 @@ private fun SuyogStudioRoot(
                                     openSoftwareUpdateTrigger = openSoftwareUpdateTrigger,
                                     onConsumeOpenSoftwareUpdateTrigger = onConsumeOpenSoftwareUpdateTrigger,
                                     softwareUpdateState = softwareUpdateState,
-                                    installedVersionName = softwareUpdateManager.effectiveVersionName(),
-                                    installedVersionCode = softwareUpdateManager.effectiveVersionCode(),
+                                    installedVersionName = installedVersionName,
+                                    installedVersionCode = installedVersionCode,
                                     dismissedOptionalVersion = dismissedOptionalVersion,
                                     isOwnerAdmin = isVerifiedOwner,
                                     ownerAnalytics = if (isVerifiedOwner) ownerAnalytics else null,
+                                    ownerRevenueSummary = if (isVerifiedOwner) ownerRevenueSummary else null,
+                                    playBillingState = playBillingState,
+                                    userEntitlement = userEntitlement,
+                                    onLaunchPlanPurchase = { productId, onFeedback ->
+                                        playBillingManager.launchPurchase(activity, productId, onFeedback)
+                                    },
+                                    onRestorePurchases = { onFeedback ->
+                                        playBillingManager.restorePurchases(onFeedback)
+                                    },
+                                    onConsumeBillingStatusMessage = { playBillingManager.clearStatusMessage() },
                                     isAdminUpdateBusy = isAdminUpdateBusy,
                                     justUpdatedMessage = justUpdatedNotice,
                                     onConsumeJustUpdatedMessage = { softwareUpdateManager.dismissJustUpdatedNotice() },
@@ -548,8 +672,15 @@ private fun SuyogStudioRoot(
                                         appLanguage = next
                                         workspacePrefs.saveAppLanguage(next)
                                     },
+                                    onAppThemeChange = { next: AppTheme ->
+                                        appTheme = next
+                                        workspacePrefs.saveAppTheme(next)
+                                    },
                                     onThemePresetChange = { next: AppThemePreset ->
                                         softwareUpdateManager.updateLocalThemePreset(next)
+                                        val syncedAppearance = if (paletteForThemePreset(next).isLight) AppTheme.LIGHT else AppTheme.DARK
+                                        appTheme = syncedAppearance
+                                        workspacePrefs.saveAppTheme(syncedAppearance)
                                     },
                                     onRequestEnableNotifications = requestEnableNotifications,
                             onSmoothnessModeChange = { next ->
@@ -628,9 +759,12 @@ private fun SuyogStudioRoot(
                                 )
                             },
                             onSignOut = {
-                                // Detach StudioShell & Firestore snapshot listeners BEFORE revoking FirebaseAuth.
+                                // Detach StudioShell & Firestore snapshot listeners BEFORE revoking FirebaseAuth,
+                                // and return to the Google Sign-In / Guest choice screen until user signs in again.
                                 isSigningOut = true
                                 isGuestMode = false
+                                isRestoringSession = false
+                                wasExplicitlySignedOut = true
                                 workspacePrefs.markExplicitlySignedOut()
                                 signOut(
                                     credentialManager = credentialManager,
@@ -668,6 +802,7 @@ private fun SuyogStudioRoot(
                             accountDisplayName = if (appLanguage == AppLanguage.HINDI) "गेस्ट क्रिएटर" else "Guest Creator",
                             accountEmail = "",
                             currentLanguage = appLanguage,
+                            selectedAppTheme = appTheme,
                             activeThemePreset = appliedRelease.themePreset,
                             smoothnessMode = smoothnessMode,
                             hapticsEnabled = hapticsEnabled,
@@ -676,16 +811,35 @@ private fun SuyogStudioRoot(
                             openSoftwareUpdateTrigger = openSoftwareUpdateTrigger,
                             onConsumeOpenSoftwareUpdateTrigger = onConsumeOpenSoftwareUpdateTrigger,
                             softwareUpdateState = softwareUpdateState,
-                            installedVersionName = softwareUpdateManager.effectiveVersionName(),
-                            installedVersionCode = softwareUpdateManager.effectiveVersionCode(),
+                            installedVersionName = installedVersionName,
+                            installedVersionCode = installedVersionCode,
                             dismissedOptionalVersion = dismissedOptionalVersion,
                             isOwnerAdmin = false,
+                            playBillingState = playBillingState,
+                            userEntitlement = com.example.data.repository.UserEntitlement(),
+                            onLaunchPlanPurchase = { productId, onFeedback ->
+                                playBillingManager.launchPurchase(activity, productId, onFeedback)
+                            },
+                            onRestorePurchases = { onFeedback ->
+                                playBillingManager.restorePurchases(onFeedback)
+                            },
+                            onConsumeBillingStatusMessage = { playBillingManager.clearStatusMessage() },
                             isAdminUpdateBusy = false,
                             justUpdatedMessage = justUpdatedNotice,
                             onConsumeJustUpdatedMessage = { softwareUpdateManager.dismissJustUpdatedNotice() },
                             onLanguageChange = { next ->
                                 appLanguage = next
                                 workspacePrefs.saveAppLanguage(next)
+                            },
+                            onAppThemeChange = { next: AppTheme ->
+                                appTheme = next
+                                workspacePrefs.saveAppTheme(next)
+                            },
+                            onThemePresetChange = { next: AppThemePreset ->
+                                softwareUpdateManager.updateLocalThemePreset(next)
+                                val syncedAppearance = if (paletteForThemePreset(next).isLight) AppTheme.LIGHT else AppTheme.DARK
+                                appTheme = syncedAppearance
+                                workspacePrefs.saveAppTheme(syncedAppearance)
                             },
                             onRequestEnableNotifications = requestEnableNotifications,
                             onSmoothnessModeChange = { next ->
@@ -730,6 +884,7 @@ private fun SuyogStudioRoot(
                                         }
                                         isSigningOut = false
                                         isGuestMode = false
+                                        wasExplicitlySignedOut = false
                                         currentUser = user
                                         onDone()
                                     },
@@ -749,16 +904,19 @@ private fun SuyogStudioRoot(
                     AuthScreen(
                         currentLanguage = appLanguage,
                         savedAccountEmail = workspacePrefs.getSavedAccountEmail(),
+                        wasExplicitlySignedOut = wasExplicitlySignedOut,
                         guestQuotaStatus = guestQuotaStatus,
                         onLanguageChange = { next ->
                             appLanguage = next
                             workspacePrefs.saveAppLanguage(next)
                         },
                         onContinueAsGuest = { desiredTab ->
-                            if (desiredTab != null) {
-                                workspacePrefs.saveLastTab(desiredTab)
+                            if (!guestQuotaStatus.isLimitReached) {
+                                if (desiredTab != null) {
+                                    workspacePrefs.saveLastTab(desiredTab)
+                                }
+                                isGuestMode = true
                             }
-                            isGuestMode = true
                         },
                         onGoogleAuthSuccess = { desiredTab ->
                             if (desiredTab != null) {
@@ -774,6 +932,7 @@ private fun SuyogStudioRoot(
                             isSigningOut = false
                             isGuestMode = false
                             isRestoringSession = false
+                            wasExplicitlySignedOut = false
                             currentUser = user
                         }
                     )
@@ -783,12 +942,106 @@ private fun SuyogStudioRoot(
 
                 if (showIntroSplash) {
                     SuyogIntroSplashOverlay(
+                        versionName = installedVersionName,
+                        isJustUpdated = !justUpdatedNotice.isNullOrBlank(),
                         onFinished = { showIntroSplash = false }
+                    )
+                }
+
+                // Require users to turn ON app notifications upon entering the studio so live active user tracking stays accurate
+                val shouldRequireNotifications = !showIntroSplash &&
+                    !notificationsPermissionGranted &&
+                    (currentStage == RootScreenStage.GOOGLE_WORKSPACE || currentStage == RootScreenStage.GUEST_WORKSPACE)
+                if (shouldRequireNotifications) {
+                    NotificationPermissionRequiredDialog(
+                        currentLanguage = appLanguage,
+                        alreadyPromptedOnce = promptedNotificationsOnce,
+                        onEnableNotifications = requestEnableNotifications
                     )
                 }
             }
         }
     }
+}
+
+@Composable
+private fun NotificationPermissionRequiredDialog(
+    currentLanguage: AppLanguage,
+    alreadyPromptedOnce: Boolean,
+    onEnableNotifications: () -> Unit
+) {
+    val isHindi = currentLanguage == AppLanguage.HINDI
+    AlertDialog(
+        onDismissRequest = { /* Required before using the studio */ },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        ),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        icon = {
+            Surface(
+                color = ElectricCyan.copy(alpha = 0.16f),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = null,
+                        tint = ElectricCyan,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        },
+        title = {
+            Text(
+                text = if (isHindi) "ऐप नोटिफ़िकेशन ऑन करें" else "Turn ON App Notifications",
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        text = {
+            Text(
+                text = if (isHindi) {
+                    "Suyog AI Studio इस्तेमाल करने और नए अपडेट, AI क्रिएशन अलर्ट और लाइव ऐप कनेक्शन चालू रखने के लिए कृपया ऐप की नोटिफ़िकेशन ऑन करें।"
+                } else {
+                    "Please enable notifications for Suyog AI Studio to activate your workspace, stay connected, and receive instant software update alerts."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("notification_required_dialog")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onEnableNotifications,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricCyan,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("enable_notifications_required_button")
+            ) {
+                Text(
+                    text = if (alreadyPromptedOnce) {
+                        if (isHindi) "नोटिफ़िकेशन सेटिंग्स खोलें" else "Open Notification Settings"
+                    } else {
+                        if (isHindi) "नोटिफ़िकेशन ऑन करें" else "Turn ON Notifications"
+                    },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+        }
+    )
 }
 
 @Composable

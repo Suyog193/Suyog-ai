@@ -4,16 +4,22 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.model.AppLanguage
 import com.example.data.model.AspectRatioOption
+import com.example.data.model.BgmMood
 import com.example.data.model.CameraMotion
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatWorkspaceMode
 import com.example.data.model.CreativeFreedomLevel
 import com.example.data.model.ImageResolutionOption
 import com.example.data.model.PromptTarget
+import com.example.data.model.SceneDialogueLine
 import com.example.data.model.SmartReferenceAnalysis
 import com.example.data.model.StoryboardScene
 import com.example.data.model.VideoStoryboard
 import com.example.data.model.VisualReferenceItem
+import com.example.data.model.VoiceTone
+import com.example.data.ai.intelligence.ChatComplexityTier
+import com.example.data.ai.intelligence.ChatPerformanceOptimizer
+import com.example.data.ai.intelligence.PerformanceTelemetryTracker
 import com.example.data.research.VisualReferenceSearchService
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -46,12 +52,12 @@ private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
 private const val IMAGE_MODEL_NAME = "gemini-nano-banana-2.1"
 private const val FALLBACK_IMAGE_MODEL_NAME = "gemini-3.1-flash-lite-image"
 
-private const val FAST_CHAT_PRIMARY_TIMEOUT_MS = 5_200L
-private const val FAST_CHAT_FALLBACK_TIMEOUT_MS = 9_500L
-private const val PRIMARY_TIMEOUT_MS = 16_000L
-private const val FALLBACK_TIMEOUT_MS = 20_000L
-private const val PRIMARY_IMAGE_TIMEOUT_MS = 45_000L
-private const val FALLBACK_IMAGE_TIMEOUT_MS = 45_000L
+private const val FAST_CHAT_PRIMARY_TIMEOUT_MS = 18_000L
+private const val FAST_CHAT_FALLBACK_TIMEOUT_MS = 24_000L
+private const val PRIMARY_TIMEOUT_MS = 22_000L
+private const val FALLBACK_TIMEOUT_MS = 28_000L
+private const val PRIMARY_IMAGE_TIMEOUT_MS = 50_000L
+private const val FALLBACK_IMAGE_TIMEOUT_MS = 50_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -77,19 +83,24 @@ class GeminiAiService {
     private fun createChatModel(
         modelName: String,
         level: ThinkingLevel,
-        mode: ChatWorkspaceMode
+        mode: ChatWorkspaceMode,
+        maxTokensOverride: Int? = null
     ): GenerativeModel {
         val instructionText = when (mode) {
             ChatWorkspaceMode.CHAT ->
-                "You are Suyog AI Studio, a fast, accurate, universal bilingual (English, Hindi & Hinglish) AI assistant. Answer EVERY question clearly and directly—general knowledge, coding, math, science, study, writing, business, tech, or creative ideas—in the user's language without filler."
+                "You are Suyog AI Studio, a fast, smart, warm, family-friendly AI assistant (like ChatGPT and Gemini). " +
+                    "Give the direct, accurate answer right in the first sentence with zero filler or robotic intros. " +
+                    "Use clean short paragraphs, numbered steps, or bullet points whenever helpful so answers are effortless to read. " +
+                    "Match the user's exact language and style fluently — natural Hinglish if they write Hinglish, clean Hindi if they write Devanagari Hindi, and crisp English if they write English. " +
+                    "Be helpful across every topic: study, homework, coding, math, science, daily life, recipes, writing, business, and creative ideas."
             ChatWorkspaceMode.PROMPT_LAB ->
-                "You are a master AI Prompt Director inside Suyog AI Studio. Transform rough creative ideas into rich, production-ready photo or video generation prompts specifying subject, scene details, camera lens/movement, lighting, color palette, composition, and mood."
+                "You are a master AI Prompt Director inside Suyog AI Studio. Transform rough creative ideas into faithful, crystal-clear photo or video generation prompts that preserve 100% of the user's exact subject, action, and setting while adding clean framing, lighting, lens, and atmosphere."
         }
         return Firebase.ai.generativeModel(
             modelName = modelName,
             systemInstruction = content { text(instructionText) },
             generationConfig = generationConfig {
-                maxOutputTokens = if (mode == ChatWorkspaceMode.CHAT) 1024 else 512
+                maxOutputTokens = maxTokensOverride ?: if (mode == ChatWorkspaceMode.CHAT) 4096 else 1024
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -97,12 +108,42 @@ class GeminiAiService {
         )
     }
 
+    private val ultraFastChatModel by lazy {
+        createChatModel(
+            modelName = FAST_CHAT_MODEL_NAME,
+            level = ThinkingLevel.MINIMAL,
+            mode = ChatWorkspaceMode.CHAT,
+            maxTokensOverride = 900
+        )
+    }
+
+    private val voiceAssistantFastModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FAST_CHAT_MODEL_NAME,
+            systemInstruction = content {
+                text(
+                    "You are Suyog AI Studio Assistant (सुयोग एआई स्टूडियो असिस्टेंट), a super-fast, warm, family-friendly personal voice assistant. " +
+                        "Always identify yourself as Suyog AI Studio when asked. " +
+                        "Reply immediately in 1 to 2 short, crisp, natural spoken sentences (under 35 words) in the user's exact language (Hindi, Hinglish, or English). " +
+                        "Never use markdown, asterisks, bullet lists, or long intros."
+                )
+            },
+            generationConfig = generationConfig {
+                maxOutputTokens = 180
+                temperature = 0.6f
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            }
+        )
+    }
+
     private val primaryChatModel by lazy {
-        createChatModel(FAST_CHAT_MODEL_NAME, ThinkingLevel.MINIMAL, ChatWorkspaceMode.CHAT)
+        createChatModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW, ChatWorkspaceMode.CHAT)
     }
 
     private val fallbackChatModel by lazy {
-        createChatModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW, ChatWorkspaceMode.CHAT)
+        createChatModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL, ChatWorkspaceMode.CHAT)
     }
 
     private val primaryPromptLabModel by lazy {
@@ -116,6 +157,9 @@ class GeminiAiService {
     private val storyboardSchema = Schema.obj(
         properties = mapOf(
             "title" to Schema.string(description = "Short punchy cinematic title for the video reel"),
+            "videoCategory" to Schema.string(description = "Clear genre/type of video (e.g. Action Thriller, Romantic Drama, Comedy Dialogue, Sci-Fi Trailer, Devotional Story, Family Vlog, Nature Documentary)"),
+            "storySummary" to Schema.string(description = "1-2 clear sentences explaining what this video is about and what happens across the story"),
+            "musicTheme" to Schema.string(description = "Overall soundtrack & background music direction tailored to this video"),
             "styleSummary" to Schema.string(description = "One-sentence summary of lighting, palette, and visual rhythm"),
             "characterBible" to Schema.string(description = "Exact recurring character/subject appearance, clothing, props, and identity rules kept identical across every shot"),
             "visualStyleGuide" to Schema.string(description = "Consistent location architecture, lighting setup, color grading, and lens treatment across all scenes"),
@@ -124,18 +168,41 @@ class GeminiAiService {
                     properties = mapOf(
                         "sceneNumber" to Schema.integer(description = "1-based scene number"),
                         "title" to Schema.string(description = "Short shot title (3-6 words)"),
+                        "sceneAction" to Schema.string(description = "Clear description of what is visibly happening in this scene (subject actions, expressions, interaction, environment)"),
                         "visualPrompt" to Schema.string(description = "Detailed original visual generation prompt for this frame incorporating consistent character/clothing/location details"),
                         "caption" to Schema.string(description = "Short on-screen cinematic subtitle or narration line (4-12 words)"),
+                        "bgmMood" to Schema.enumeration(
+                            values = BgmMood.entries.map { it.wireValue },
+                            description = "Background music mood that best suits this exact scene"
+                        ),
+                        "bgmCue" to Schema.string(description = "Specific instruments/music cue for this scene (e.g. 'Warm piano and soft strings swell')"),
+                        "dialogueLines" to Schema.array(
+                            items = Schema.obj(
+                                properties = mapOf(
+                                    "speaker" to Schema.string(description = "Name or role of the subject speaking (e.g. 'Aarav', 'Riya', 'Hero', 'Narrator')"),
+                                    "spokenTo" to Schema.string(description = "Name or role of the other subject being spoken to (or 'Audience' if narration)"),
+                                    "line" to Schema.string(description = "Natural spoken dialogue line (4-16 words) matching the language and emotion of the scene"),
+                                    "voiceTone" to Schema.enumeration(
+                                        values = VoiceTone.entries.map { it.wireValue },
+                                        description = "Voice tone profile for this speaker"
+                                    )
+                                ),
+                                optionalProperties = listOf("spokenTo", "voiceTone")
+                            ),
+                            description = "1 to 2 spoken dialogue lines between subjects in this scene"
+                        ),
                         "cameraMotion" to Schema.enumeration(
                             values = listOf("ZOOM_IN", "ZOOM_OUT", "PAN_LEFT", "PAN_RIGHT"),
                             description = "Camera movement style for this shot"
                         ),
                         "durationSeconds" to Schema.integer(description = "Shot duration in seconds between 3 and 5")
-                    )
+                    ),
+                    optionalProperties = listOf("sceneAction", "bgmMood", "bgmCue", "dialogueLines")
                 ),
                 description = "Ordered list of video storyboard scenes"
             )
-        )
+        ),
+        optionalProperties = listOf("videoCategory", "storySummary", "musicTheme")
     )
 
     private val smartReferenceAnalysisSchema = Schema.obj(
@@ -162,7 +229,7 @@ class GeminiAiService {
     private fun storyboardGenerationConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = storyboardSchema
-        maxOutputTokens = 6144
+        maxOutputTokens = 8192
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -209,7 +276,7 @@ class GeminiAiService {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL_NAME,
             generationConfig = generationConfig {
-                maxOutputTokens = 64
+                maxOutputTokens = 160
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -257,6 +324,54 @@ class GeminiAiService {
         return withTimeout(fallbackTimeoutMs) { block(fallback, fallbackModelName) }
     }
 
+    /**
+     * Ultra-low-latency streaming voice assistant reply (~sub-second first token).
+     * Uses `gemini-3.5-flash-lite` with `ThinkingLevel.MINIMAL` and concise 1-2 sentence output
+     * branded for Suyog AI Studio so spoken responses feel instantaneous.
+     */
+    suspend fun streamFastVoiceAssistantReply(
+        historyMessages: List<ChatMessage>,
+        userPrompt: String,
+        preferredLanguage: AppLanguage = AppLanguage.ENGLISH,
+        onChunk: (accumulatedText: String) -> Unit
+    ): AiTextResult {
+        val recentHistory = historyMessages.takeLast(4).map { msg ->
+            content(role = if (msg.role == "model") "model" else "user") {
+                text(msg.text.take(220))
+            }
+        }
+        val langHint = if (preferredLanguage == AppLanguage.HINDI) {
+            " (Reply concisely in natural Hindi/Hinglish)"
+        } else {
+            ""
+        }
+        val userTurn = content("user") { text(userPrompt.trim() + langHint) }
+
+        return runWithFallback(
+            primary = voiceAssistantFastModel,
+            fallback = fallbackChatModel,
+            primaryModelName = FAST_CHAT_MODEL_NAME,
+            fallbackModelName = FALLBACK_MODEL_NAME,
+            primaryTimeoutMs = 8_000L,
+            fallbackTimeoutMs = 12_000L
+        ) { model, usedName ->
+            val chat = model.startChat(history = recentHistory)
+            val accumulated = StringBuilder()
+            chat.sendMessageStream(userTurn).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    accumulated.append(delta)
+                    onChunk(accumulated.toString())
+                }
+            }
+            val resultText = accumulated.toString().trim()
+            if (resultText.isEmpty()) {
+                throw IllegalStateException("Empty voice assistant response.")
+            }
+            AiTextResult(text = resultText, modelUsed = usedName)
+        }
+    }
+
     suspend fun streamChatTurn(
         mode: ChatWorkspaceMode,
         historyMessages: List<ChatMessage>,
@@ -267,16 +382,59 @@ class GeminiAiService {
         onChunk: (accumulatedText: String) -> Unit
     ): AiTextResult {
         val isPromptLab = mode == ChatWorkspaceMode.PROMPT_LAB
-        val primary = if (isPromptLab) primaryPromptLabModel else primaryChatModel
-        val fallback = if (isPromptLab) fallbackPromptLabModel else fallbackChatModel
-        val primaryName = if (isPromptLab) PRIMARY_MODEL_NAME else FAST_CHAT_MODEL_NAME
-        val fallbackName = if (isPromptLab) FALLBACK_MODEL_NAME else PRIMARY_MODEL_NAME
-        val primaryTimeout = if (attachedImage != null || isPromptLab) PRIMARY_TIMEOUT_MS else FAST_CHAT_PRIMARY_TIMEOUT_MS
-        val fallbackTimeout = if (attachedImage != null || isPromptLab) FALLBACK_TIMEOUT_MS else FAST_CHAT_FALLBACK_TIMEOUT_MS
+        val complexityTier = ChatPerformanceOptimizer.classifyRequest(
+            prompt = userPrompt,
+            hasAttachedImage = attachedImage != null,
+            mode = mode
+        )
+        val primary: GenerativeModel
+        val fallback: GenerativeModel
+        val primaryName: String
+        val fallbackName: String
+        val primaryTimeout: Long
+        val fallbackTimeout: Long
 
-        val historyContent: List<Content> = historyMessages.takeLast(8).map { msg ->
-            content(role = if (msg.role == "model") "model" else "user") {
-                text(msg.text.take(1200))
+        when {
+            isPromptLab -> {
+                primary = primaryPromptLabModel
+                fallback = fallbackPromptLabModel
+                primaryName = PRIMARY_MODEL_NAME
+                fallbackName = FALLBACK_MODEL_NAME
+                primaryTimeout = PRIMARY_TIMEOUT_MS
+                fallbackTimeout = FALLBACK_TIMEOUT_MS
+            }
+            complexityTier == ChatComplexityTier.SIMPLE_FAST -> {
+                // Route simple/direct questions directly to ultra-fast gemini-3.5-flash-lite (ThinkingLevel.MINIMAL)
+                primary = ultraFastChatModel
+                fallback = primaryChatModel
+                primaryName = FAST_CHAT_MODEL_NAME
+                fallbackName = PRIMARY_MODEL_NAME
+                primaryTimeout = FAST_CHAT_PRIMARY_TIMEOUT_MS
+                fallbackTimeout = FAST_CHAT_FALLBACK_TIMEOUT_MS
+            }
+            else -> {
+                // Complex reasoning, coding, math, or Vision multimodal routes to gemini-4-hydrogen
+                primary = primaryChatModel
+                fallback = fallbackChatModel
+                primaryName = PRIMARY_MODEL_NAME
+                fallbackName = FALLBACK_MODEL_NAME
+                primaryTimeout = PRIMARY_TIMEOUT_MS
+                fallbackTimeout = FALLBACK_TIMEOUT_MS
+            }
+        }
+
+        val compacted = ChatPerformanceOptimizer.compactConversationHistory(historyMessages, maxRecent = 8)
+        val historyContent: List<Content> = buildList {
+            compacted.olderSummaryBlock?.let { summary ->
+                add(content(role = "user") { text(summary) })
+                add(content(role = "model") { text("Understood, I have the earlier context in mind.") })
+            }
+            compacted.recentMessages.forEach { msg ->
+                add(
+                    content(role = if (msg.role == "model") "model" else "user") {
+                        text(msg.text)
+                    }
+                )
             }
         }
 
@@ -302,28 +460,57 @@ class GeminiAiService {
             text(fullPromptText)
         }
 
-        return runWithFallback(
-            primary = primary,
-            fallback = fallback,
-            primaryModelName = primaryName,
-            fallbackModelName = fallbackName,
-            primaryTimeoutMs = primaryTimeout,
-            fallbackTimeoutMs = fallbackTimeout
-        ) { model, usedName ->
-            val chat = model.startChat(history = historyContent)
-            val accumulated = StringBuilder()
-            chat.sendMessageStream(userTurnContent).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
+        val requestStartMs = System.currentTimeMillis()
+        var firstTokenMs: Long? = null
+
+        return try {
+            val res = runWithFallback(
+                primary = primary,
+                fallback = fallback,
+                primaryModelName = primaryName,
+                fallbackModelName = fallbackName,
+                primaryTimeoutMs = primaryTimeout,
+                fallbackTimeoutMs = fallbackTimeout
+            ) { model, usedName ->
+                val chat = model.startChat(history = historyContent)
+                val accumulated = StringBuilder()
+                chat.sendMessageStream(userTurnContent).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        if (firstTokenMs == null) {
+                            firstTokenMs = System.currentTimeMillis() - requestStartMs
+                        }
+                        accumulated.append(delta)
+                        onChunk(accumulated.toString())
+                    }
                 }
+                val resultText = accumulated.toString().trim()
+                if (resultText.isEmpty()) {
+                    throw IllegalStateException("Gemini returned an empty response.")
+                }
+                AiTextResult(text = resultText, modelUsed = usedName)
             }
-            val resultText = accumulated.toString().trim()
-            if (resultText.isEmpty()) {
-                throw IllegalStateException("Gemini returned an empty response.")
-            }
-            AiTextResult(text = resultText, modelUsed = usedName)
+            val totalMs = System.currentTimeMillis() - requestStartMs
+            PerformanceTelemetryTracker.recordChatTurn(
+                providerName = res.modelUsed,
+                firstTokenMs = firstTokenMs ?: totalMs,
+                totalMs = totalMs,
+                succeeded = true,
+                usedFallback = res.modelUsed != primaryName
+            )
+            res
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val totalMs = System.currentTimeMillis() - requestStartMs
+            PerformanceTelemetryTracker.recordChatTurn(
+                providerName = primaryName,
+                firstTokenMs = firstTokenMs,
+                totalMs = totalMs,
+                succeeded = false,
+                usedFallback = true
+            )
+            throw e
         }
     }
 
@@ -538,6 +725,122 @@ class GeminiAiService {
         return parsed to usedModel
     }
 
+    /**
+     * Ultra-fast (~1.5–2.5s) literal visual prompt translator & normalizer.
+     * When a user types Hindi or Hinglish (e.g. "ek cute kutta park mein khel raha hai"),
+     * diffusion engines perform poorly on raw Hindi/Hinglish. This translates their EXACT words
+     * into crystal-clear literal English WITHOUT adding unrelated objects or changing the subject.
+     * Pure clean English prompts pass through instantly (0ms network cost).
+     */
+    suspend fun translateAndLockVisualPromptToEnglish(rawPrompt: String): String {
+        val trimmed = rawPrompt.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (!likelyNeedsEnglishTranslation(trimmed)) return trimmed
+
+        return try {
+            withTimeout(2_800L) {
+                val instruction = """
+                    Translate the following user image/video prompt into natural, crystal-clear, literal English for an AI visual generator.
+                    STRICT RULES:
+                    - Keep 100% of the user's EXACT subject, action, objects, colors, clothes, and setting.
+                    - Do NOT invent new characters, extra objects, fantasy elements, or unrelated scenes.
+                    - Return ONLY the single clean English prompt sentence with no quotes, labels, or explanations.
+                    User prompt: $trimmed
+                """.trimIndent()
+                val translated = keywordHelperModel.generateContent(instruction).text
+                    ?.trim()
+                    ?.trim('"', '\'', '`')
+                    ?.replace(Regex("\\s+"), " ")
+                    .orEmpty()
+                translated.ifBlank { trimmed }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Visual prompt translation skipped: ${e.message}")
+            trimmed
+        }
+    }
+
+    /**
+     * Fast (~2–3.5s) strictly prompt-faithful storyboard generator powered by gemini-3.5-flash-lite
+     * (ThinkingLevel.MINIMAL). Ensures EVERY single video scene literally depicts what the user
+     * typed instead of drifting to unrelated characters or random generic footage.
+     */
+    suspend fun generateFastFaithfulStoryboard(
+        concept: String,
+        englishLockedConcept: String,
+        stylePreset: String,
+        sceneCount: Int,
+        aspectRatio: AspectRatioOption,
+        preferredLanguage: AppLanguage = AppLanguage.ENGLISH,
+        secondsPerScene: Int = 4
+    ): VideoStoryboard {
+        val clampedCount = sceneCount.coerceIn(3, 12)
+        val clampedSec = secondsPerScene.coerceIn(3, 5)
+        val captionRule = if (preferredLanguage == AppLanguage.HINDI) {
+            "Write storySummary, sceneAction, caption, and natural dialogueLines in clear Hindi/Hinglish matching the user's concept, while keeping visualPrompt in detailed literal English."
+        } else {
+            "Write storySummary, sceneAction, caption, and natural dialogueLines in crisp English matching the user's concept, with detailed literal English visualPrompt."
+        }
+        val prompt = """
+            You are an expert Film & Audio Director creating a $clampedCount-scene video script & storyboard that STRICTLY depicts the user's exact request.
+            Original user prompt: "$concept"
+            Exact English meaning: "$englishLockedConcept"
+            Visual style: $stylePreset
+            Aspect ratio: ${aspectRatio.wireValue}
+
+            STRICT FIDELITY & AUDIO-VISUAL DIRECTION RULES:
+            1. Identify videoCategory (what kind of video this is), storySummary (what happens overall), and musicTheme (the ideal background score).
+            2. EVERY SINGLE scene's visualPrompt MUST explicitly feature the EXACT subject, objects, setting, and action from "$englishLockedConcept". NEVER invent unrelated people, monsters, or off-topic backgrounds.
+            3. Keep each visualPrompt concise (18-32 words) in literal English so visual generators draw the exact subject accurately.
+            4. In each scene, fill sceneAction describing clearly what is happening right now in that shot.
+            5. In each scene, write 1–2 realistic dialogueLines showing what Subject A says to Subject B (with distinct speaker, spokenTo, natural line, and distinct voiceTone like DEEP_MALE / WARM_FEMALE / YOUTHFUL / DRAMATIC; use Narrator → Audience if only scenery/solo object).
+            6. Pick the exact bgmMood and bgmCue that suits THAT specific scene's emotion and action.
+            7. $captionRule
+            8. Set durationSeconds to $clampedSec and vary cameraMotion across ZOOM_IN, ZOOM_OUT, PAN_LEFT, PAN_RIGHT.
+        """.trimIndent()
+
+        val rawJson = withTimeout(12_000L) {
+            val buffer = StringBuilder()
+            fallbackStoryboardModel.generateContentStream(prompt).collect { chunk ->
+                buffer.append(chunk.text.orEmpty())
+            }
+            buffer.toString().trim()
+        }
+        if (rawJson.isEmpty()) {
+            throw IllegalStateException("Fast storyboard returned empty JSON.")
+        }
+        return parseStoryboardJson(rawJson)
+    }
+
+    /**
+     * Faithful Gallery Photo Editing powered by Gemini native multimodal image editing
+     * (`gemini-nano-banana-2.1` primary -> `gemini-3.1-flash-lite-image` fallback).
+     * Edits ONLY what the user asked on the EXACT attached gallery photo (clean/remove background,
+     * remove unwanted person/object, swap background, studio lighting, outfit/color change, retouch)
+     * while preserving the user's actual face, identity, pose, and all unedited areas.
+     */
+    suspend fun editGalleryPhotoStrictly(
+        referenceBitmap: Bitmap,
+        editInstruction: String,
+        aspectRatio: AspectRatioOption,
+        resolution: ImageResolutionOption = ImageResolutionOption.SIZE_1K
+    ): Pair<Bitmap, String> {
+        val englishInstruction = translateAndLockVisualPromptToEnglish(editInstruction)
+        val strictEditPrompt = buildStrictGalleryPhotoEditPrompt(
+            rawUserInstruction = editInstruction,
+            englishInstruction = englishInstruction
+        )
+        val editedBitmap = generateOrEditImage(
+            prompt = strictEditPrompt,
+            aspectRatio = aspectRatio,
+            resolution = resolution,
+            referenceBitmap = referenceBitmap
+        )
+        return editedBitmap to "Gemini Photo Edit · $IMAGE_MODEL_NAME"
+    }
+
     suspend fun generateOrEditImage(
         prompt: String,
         aspectRatio: AspectRatioOption,
@@ -648,6 +951,50 @@ class GeminiAiService {
         const val DEFAULT_IMAGE_MODEL = IMAGE_MODEL_NAME
         const val FALLBACK_IMAGE_MODEL = FALLBACK_IMAGE_MODEL_NAME
         const val DEFAULT_CHAT_MODEL = FAST_CHAT_MODEL_NAME
+
+        private val HINGLISH_MARKERS = setOf(
+            "ek", "mein", "me", "hai", "hain", "karo", "kar", "bana", "banao", "banado", "banakar",
+            "hata", "hatao", "hatado", "hatana", "saaf", "piche", "peeche", "samne", "saamne",
+            "ladka", "ladki", "kutta", "billi", "gaadi", "ghar", "gaon", "mandir", "pahad", "nadi",
+            "barish", "baarish", "raat", "subah", "shaam", "suraj", "chand", "phool", "ped",
+            "khel", "raha", "rahi", "rahe", "wali", "wala", "wale", "uska", "uski", "mera", "meri",
+            "mere", "apna", "apni", "kuch", "sab", "aur", "ya", "ko", "ki", "ka", "ke", "se", "par",
+            "pe", "chahiye", "dikhao", "lagao", "badal", "badlo", "rang", "kapde", "chehra", "pichla"
+        )
+
+        fun likelyNeedsEnglishTranslation(prompt: String): Boolean {
+            val trimmed = prompt.trim()
+            if (trimmed.isEmpty()) return false
+            // Any Devanagari or non-Latin Unicode character definitely needs clean English translation
+            if (trimmed.any { ch -> ch.code in 0x0900..0x097F || ch.code > 0x024F }) return true
+            val tokens = trimmed.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+            if (tokens.isEmpty()) return false
+            val matches = tokens.count { it in HINGLISH_MARKERS }
+            return matches >= 2 || (tokens.size <= 5 && matches >= 1)
+        }
+
+        fun buildStrictGalleryPhotoEditPrompt(
+            rawUserInstruction: String,
+            englishInstruction: String = rawUserInstruction
+        ): String {
+            val cleanEnglish = englishInstruction.trim().ifBlank { rawUserInstruction.trim() }
+            val cleanRaw = rawUserInstruction.trim()
+            return buildString {
+                append("PHOTO EDITING TASK ON THE EXACT ATTACHED PHOTO: ")
+                append(cleanEnglish)
+                if (!cleanRaw.equals(cleanEnglish, ignoreCase = true) && cleanRaw.isNotBlank()) {
+                    append(" (Original request: ")
+                    append(cleanRaw)
+                    append(")")
+                }
+                append(". STRICT PRESERVATION RULES: ")
+                append("Edit ONLY the exact change requested by the user on the attached photo. ")
+                append("Keep the original person's exact face, identity, expression, hair, skin tone, body, pose, clothing, proportions, and every unedited part 100% faithful to the attached photo. ")
+                append("If asked to clean or remove the background, cleanly isolate the exact foreground subject and replace ONLY the background as requested with crisp, natural edges. ")
+                append("If asked to remove an object or person, seamlessly remove ONLY that unwanted subject and naturally fill the empty area behind it without changing the main subject. ")
+                append("NEVER generate a different person, random stranger, or unrelated scene. Output a realistic, high-clarity edited version of this exact photo.")
+            }
+        }
 
         /**
          * Returns true when Firebase / Gemini rejects image generation due to Spark Free Tier
@@ -763,26 +1110,74 @@ class GeminiAiService {
         fun parseStoryboardJson(jsonString: String): VideoStoryboard {
             val root = JSONObject(jsonString)
             val title = root.optString("title").trim().ifBlank { "Untitled Studio Reel" }
-            val styleSummary = root.optString("styleSummary").trim().ifBlank { "Cinematic dark studio aesthetic" }
+            val videoCategory = root.optString("videoCategory").trim()
+            val storySummary = root.optString("storySummary").trim()
+            val musicTheme = root.optString("musicTheme").trim()
+            val styleSummary = root.optString("styleSummary").trim().ifBlank { "Cinematic studio aesthetic" }
             val characterBible = root.optString("characterBible").trim()
             val visualStyleGuide = root.optString("visualStyleGuide").trim()
+            val inferredFallbackMood = BgmMood.inferFromText("$title $videoCategory $storySummary $musicTheme")
             val scenesArray = root.getJSONArray("scenes")
             val scenes = buildList {
                 for (i in 0 until scenesArray.length()) {
                     val obj = scenesArray.getJSONObject(i)
                     val sceneTitle = obj.optString("title").trim().ifBlank { "Scene ${i + 1}" }
                     val visualPrompt = obj.optString("visualPrompt").trim().ifBlank { sceneTitle }
+                    val sceneAction = obj.optString("sceneAction").trim()
                     val caption = obj.optString("caption").trim()
                     val motion = CameraMotion.fromWire(obj.optString("cameraMotion"))
                     val duration = obj.optInt("durationSeconds", 4).coerceIn(2, 6)
+                    val rawBgmMood = obj.optString("bgmMood").trim()
+                    val bgmMood = if (rawBgmMood.isNotBlank()) {
+                        BgmMood.fromWire(rawBgmMood)
+                    } else {
+                        BgmMood.inferFromText("$sceneTitle $sceneAction $visualPrompt $videoCategory")
+                            .takeIf { it != BgmMood.EPIC_CINEMATIC } ?: inferredFallbackMood
+                    }
+                    val bgmCue = obj.optString("bgmCue").trim().ifBlank { bgmMood.musicDescription }
+                    val dialoguesJson = obj.optJSONArray("dialogueLines")
+                    val dialogueLines = buildList {
+                        if (dialoguesJson != null) {
+                            for (j in 0 until dialoguesJson.length()) {
+                                val dObj = dialoguesJson.optJSONObject(j) ?: continue
+                                val line = dObj.optString("line").trim()
+                                if (line.isBlank()) continue
+                                val speaker = dObj.optString("speaker").trim().ifBlank {
+                                    if (j % 2 == 0) "Subject 1" else "Subject 2"
+                                }
+                                val spokenTo = dObj.optString("spokenTo").trim()
+                                val toneRaw = dObj.optString("voiceTone").trim()
+                                val voiceTone = if (toneRaw.isNotBlank()) {
+                                    VoiceTone.fromWire(toneRaw)
+                                } else {
+                                    if (j % 2 == 0) VoiceTone.DEEP_MALE else VoiceTone.WARM_FEMALE
+                                }
+                                add(
+                                    SceneDialogueLine(
+                                        speaker = speaker,
+                                        spokenTo = spokenTo,
+                                        line = line,
+                                        voiceTone = voiceTone
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    val effectiveCaption = caption.ifBlank {
+                        dialogueLines.firstOrNull()?.formattedSubtitle().orEmpty()
+                    }
                     add(
                         StoryboardScene(
                             sceneNumber = obj.optInt("sceneNumber", i + 1),
                             title = sceneTitle,
                             visualPrompt = visualPrompt,
-                            caption = caption,
+                            caption = effectiveCaption,
                             cameraMotion = motion,
-                            durationSeconds = duration
+                            durationSeconds = duration,
+                            sceneAction = sceneAction,
+                            dialogueLines = dialogueLines,
+                            bgmMood = bgmMood,
+                            bgmCue = bgmCue
                         )
                     )
                 }
@@ -793,7 +1188,10 @@ class GeminiAiService {
                 styleSummary = styleSummary,
                 scenes = scenes,
                 characterBible = characterBible,
-                visualStyleGuide = visualStyleGuide
+                visualStyleGuide = visualStyleGuide,
+                videoCategory = videoCategory.ifBlank { inferredFallbackMood.labelEn },
+                storySummary = storySummary.ifBlank { styleSummary },
+                musicTheme = musicTheme.ifBlank { scenes.first().bgmCue }
             )
         }
     }

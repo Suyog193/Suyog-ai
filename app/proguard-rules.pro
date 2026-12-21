@@ -1,21 +1,21 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# ProGuard / R8 rules for Suyog AI Studio release builds (isMinifyEnabled = true)
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve readable crash stack traces in production diagnostics
+-keepattributes SourceFile,LineNumberTable
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep data models & update manifests used with Firestore/JSON reflection
+-keep class com.example.data.model.** { *; }
+-keep class com.example.data.repository.** { *; }
+-keep class com.example.update.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Google Play Billing & Credential Manager classes
+-keep class com.android.billingclient.api.** { *; }
+-dontwarn com.android.billingclient.api.**
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+
+# Keep Firebase SDK annotations & model converters
+-keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations
+-dontwarn com.google.firebase.**
+-dontwarn org.robolectric.**

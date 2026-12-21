@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSmoothnessMode
 import com.example.data.model.AppThemePreset
@@ -403,7 +404,7 @@ fun SoftwareUpdateSheet(
                                     text = if (updateState.totalBytes > 0L) {
                                         val mbDown = updateState.bytesDownloaded / (1024f * 1024f)
                                         val mbTotal = updateState.totalBytes / (1024f * 1024f)
-                                        String.format("%.1f MB / %.1f MB", mbDown, mbTotal)
+                                        String.format(Locale.US, "%.1f MB / %.1f MB", mbDown, mbTotal)
                                     } else {
                                         "${(animatedProgress * 100).toInt()}%"
                                     },
@@ -756,7 +757,7 @@ fun SoftwareUpdateSheet(
                     )
                     UpdateInfoRow(
                         label = if (isHindi) "Android वर्ज़न" else "Android Version",
-                        value = "Android ${Build.VERSION.RELEASE} (Supported 7.0 – 16)"
+                        value = "Android ${Build.VERSION.RELEASE} (Supported 7.0 – 19+)"
                     )
                 }
             }

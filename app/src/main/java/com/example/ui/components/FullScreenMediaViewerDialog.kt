@@ -295,7 +295,7 @@ fun FullScreenMediaViewerDialog(
                         onClick = onDownload,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ctaColor,
-                            contentColor = Color(0xFF021A0A)
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier

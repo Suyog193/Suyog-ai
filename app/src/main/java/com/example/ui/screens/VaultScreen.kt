@@ -460,25 +460,26 @@ fun VaultScreen(
                     color = ElectricCyan
                 )
 
-                if (previewBitmap != null) {
+                val safePreviewBitmap = previewBitmap?.takeIf { !it.isRecycled }
+                if (safePreviewBitmap != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(220.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .clickable {
-                                val bmp = previewBitmap ?: return@clickable
+                                if (safePreviewBitmap.isRecycled) return@clickable
                                 selectedItem = null
                                 fullScreenContent = FullScreenMediaContent.Photo(
                                     title = item.title,
                                     subtitle = "${item.aspectRatio} · ${item.stylePreset}",
-                                    bitmap = bmp,
+                                    bitmap = safePreviewBitmap,
                                     localFile = localFile
                                 )
                             }
                     ) {
                         Image(
-                            bitmap = previewBitmap!!.asImageBitmap(),
+                            bitmap = safePreviewBitmap.asImageBitmap(),
                             contentDescription = item.title,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()

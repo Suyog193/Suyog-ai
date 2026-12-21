@@ -1,5 +1,7 @@
 package com.example.media
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -20,6 +22,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Locale
 
 object StudioMediaExporter {
 
@@ -33,15 +36,105 @@ object StudioMediaExporter {
     const val FIREBASE_BLAZE_BILLING_URL =
         "https://console.firebase.google.com/project/gen-lang-client-0890278654/usage/details"
 
+    /**
+     * Public shareable app URL for Suyog AI Studio (shared via WhatsApp, Telegram,
+     * Gmail/Google, social media, Quick Share, and alongside exported APK files).
+     */
+    const val APP_SHARE_URL =
+        "https://ais-pre-4wvjr2okc4ysmbts7ljb2r-203530144698.asia-northeast1.run.app"
+
+    const val PACKAGE_WHATSAPP = "com.whatsapp"
+    const val PACKAGE_TELEGRAM = "org.telegram.messenger"
+
+    fun buildAppShareMessage(isHindi: Boolean, url: String = APP_SHARE_URL): String =
+        if (isHindi) {
+            "Suyog AI Studio आज़माएं — AI चैटबॉट, फोटो जनरेटर, Google Flow (Veo 3.1) वीडियो, YouTube स्टूडियो इंजन और स्मार्ट वॉइस असिस्टेंट!\n\nयहाँ खोलें: $url"
+        } else {
+            "Check out Suyog AI Studio — AI Chatbot, Photo Generator, Google Flow (Veo 3.1) & YouTube Studio Video Engine, and Multilingual Voice Assistant!\n\nOpen here: $url"
+        }
+
+    fun copyAppLinkToClipboard(context: Context, url: String = APP_SHARE_URL): Boolean {
+        return try {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return false
+            val clip = ClipData.newPlainText("Suyog AI Studio Link", url)
+            clipboard.setPrimaryClip(clip)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Shares the real Suyog AI Studio app link via Android's full Share Sheet
+     * (WhatsApp, Telegram, Google/Gmail, Instagram, Messages, Quick Share, Bluetooth, etc.)
+     * or directly targets a preferred app package with automatic chooser fallback.
+     */
+    fun shareAppLink(
+        context: Context,
+        isHindi: Boolean,
+        targetPackage: String? = null,
+        chooserTitle: String = if (isHindi) "Suyog AI Studio लिंक शेयर करें" else "Share Suyog AI Studio Link",
+        url: String = APP_SHARE_URL
+    ): Boolean {
+        val shareText = buildAppShareMessage(isHindi = isHindi, url = url)
+        val baseIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Suyog AI Studio")
+            putExtra(Intent.EXTRA_TITLE, "Suyog AI Studio")
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        return try {
+            if (!targetPackage.isNullOrBlank()) {
+                val direct = Intent(baseIntent).setPackage(targetPackage).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (direct.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(direct)
+                    return true
+                }
+            }
+            val chooser = Intent.createChooser(baseIntent, chooserTitle).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            try {
+                val chooser = Intent.createChooser(baseIntent, chooserTitle).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
     private fun mediaRootDir(context: Context): File =
         File(context.filesDir, "studio_media").apply { mkdirs() }
+
+    private fun safeMediaFile(context: Context, rawPrefix: String, fallbackPrefix: String, extension: String): File {
+        val root = mediaRootDir(context)
+        val safePrefix = sanitizePrefix(rawPrefix, fallbackPrefix)
+        val candidate = File(root, "${safePrefix}_${System.currentTimeMillis()}.$extension")
+        // Verify canonical confinement within app-private studio_media directory
+        val rootCanonical = root.canonicalPath
+        val fileCanonical = candidate.canonicalPath
+        require(fileCanonical.startsWith("$rootCanonical${File.separator}")) {
+            "Unsafe media file path rejected."
+        }
+        return candidate
+    }
 
     suspend fun saveBitmapToAppStorage(
         context: Context,
         bitmap: Bitmap,
         prefix: String = "studio_img"
     ): File = withContext(Dispatchers.IO) {
-        val file = File(mediaRootDir(context), "${prefix}_${System.currentTimeMillis()}.png")
+        require(!bitmap.isRecycled) { "Cannot save recycled bitmap." }
+        val file = safeMediaFile(context, prefix, "studio_img", "png")
         FileOutputStream(file).use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
@@ -49,7 +142,7 @@ object StudioMediaExporter {
     }
 
     fun createAppVideoFile(context: Context, prefix: String = "suyog_reel"): File {
-        return File(mediaRootDir(context), "${prefix}_${System.currentTimeMillis()}.mp4")
+        return safeMediaFile(context, prefix, "suyog_reel", "mp4")
     }
 
     suspend fun decodeScaledBitmapFromUri(
@@ -57,21 +150,30 @@ object StudioMediaExporter {
         uri: Uri,
         maxDimension: Int = 1280
     ): Bitmap? = withContext(Dispatchers.IO) {
-        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOptions)
-        }
-        val origW = boundsOptions.outWidth
-        val origH = boundsOptions.outHeight
-        if (origW <= 0 || origH <= 0) return@withContext null
+        val safeMax = maxDimension.coerceIn(64, 4096)
+        try {
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOptions)
+            }
+            val origW = boundsOptions.outWidth
+            val origH = boundsOptions.outHeight
+            if (origW <= 0 || origH <= 0) return@withContext null
 
-        var sampleSize = 1
-        while ((origW / sampleSize) > maxDimension || (origH / sampleSize) > maxDimension) {
-            sampleSize *= 2
-        }
-        val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)
+            var sampleSize = 1
+            while ((origW / sampleSize) > safeMax || (origH / sampleSize) > safeMax) {
+                sampleSize *= 2
+            }
+            val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
+            }
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -390,9 +492,14 @@ object StudioMediaExporter {
         openExternalUrl(context, FIREBASE_BLAZE_BILLING_URL)
 
     fun openExternalUrl(context: Context, url: String): Boolean {
-        if (!url.startsWith("https://", ignoreCase = true)) return false
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return false
         return try {
-            val intent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+            val parsed = trimmed.toUri()
+            if (!parsed.scheme.equals("https", ignoreCase = true) || parsed.host.isNullOrBlank()) {
+                return false
+            }
+            val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -412,10 +519,51 @@ object StudioMediaExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            context.startActivity(Intent.createChooser(intent, chooserTitle))
+            val chooser = Intent.createChooser(intent, chooserTitle).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /**
+     * Opens the rendered MP4 video directly inside the YouTube app's upload/Shorts flow
+     * when installed, falling back gracefully to Android's native MP4 share chooser.
+     */
+    fun shareVideoToYouTubeOrChooser(
+        context: Context,
+        file: File,
+        videoTitle: String
+    ): Boolean {
+        return try {
+            if (!file.exists()) return false
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, file)
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "video/mp4"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TITLE, videoTitle.take(90))
+                putExtra(Intent.EXTRA_SUBJECT, videoTitle.take(90))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val youtubePackage = "com.google.android.youtube"
+            val ytCheck = Intent(baseIntent).setPackage(youtubePackage)
+            val canOpenYouTube = ytCheck.resolveActivity(context.packageManager) != null
+            if (canOpenYouTube) {
+                ytCheck.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(ytCheck)
+            } else {
+                val chooser = Intent.createChooser(baseIntent, "Upload or Share Video").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
+            true
+        } catch (_: Exception) {
+            shareFile(context, file, "video/mp4", "Upload or Share Video")
         }
     }
 
@@ -456,6 +604,10 @@ object StudioMediaExporter {
                     type = "application/vnd.android.package-archive"
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, "SUYOG AI STUDIO v$versionName (Android APK)")
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        buildAppShareMessage(isHindi = false)
+                    )
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
@@ -467,8 +619,76 @@ object StudioMediaExporter {
         }
     }
 
-    private fun sanitizeFileName(raw: String, fallback: String): String {
-        val cleaned = raw.lowercase()
+    /**
+     * Saves a generated AI voice audio clip (MP3 or WAV) into the user's Downloads/SuyogAIStudio
+     * folder via MediaStore on Android 10+ (zero storage permission required).
+     */
+    suspend fun saveAudioToDownloads(
+        context: Context,
+        sourceFile: File,
+        displayTitle: String = "suyog_ai_voice"
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceFile.exists() && sourceFile.length() > 64L) {
+                "Audio file is missing or empty."
+            }
+            val ext = sourceFile.extension.lowercase(Locale.ROOT).ifBlank { "wav" }
+            val mimeType = if (ext == "mp3") "audio/mpeg" else "audio/wav"
+            val fileName = "${sanitizeFileName(displayTitle, "suyog_voice")}.$ext"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SuyogAIStudio")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Could not create Downloads entry.")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        FileInputStream(sourceFile).use { input ->
+                            input.copyTo(out)
+                            out.flush()
+                        }
+                    } ?: throw IllegalStateException("Could not write audio output stream.")
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Downloads.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, doneValues, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw e
+                }
+                "Downloads/SuyogAIStudio/$fileName"
+            } else {
+                val appMusicDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: File(context.filesDir, "downloads")
+                val destDir = File(appMusicDir, "SuyogAIStudio").apply { mkdirs() }
+                val destFile = File(destDir, fileName)
+                FileInputStream(sourceFile).use { input ->
+                    FileOutputStream(destFile).use { out ->
+                        input.copyTo(out)
+                        out.flush()
+                    }
+                }
+                MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf(mimeType), null)
+                destFile.name
+            }
+        }
+    }
+
+    internal fun sanitizePrefix(raw: String, fallback: String): String {
+        val cleaned = raw.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9_-]+"), "_")
+            .trim('_', '-')
+            .take(32)
+        return cleaned.ifBlank { fallback }
+    }
+
+    internal fun sanitizeFileName(raw: String, fallback: String): String {
+        val cleaned = raw.lowercase(Locale.ROOT)
             .replace(Regex("[^a-z0-9]+"), "_")
             .trim('_')
             .take(40)

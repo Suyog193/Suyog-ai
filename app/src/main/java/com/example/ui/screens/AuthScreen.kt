@@ -72,12 +72,26 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.PersonOutline
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import com.example.R
+import com.example.auth.EmailAuthOutcome
+import com.example.auth.EmailPasswordAuthHelper
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.local.GuestQuotaStatus
+import kotlinx.coroutines.launch
 import com.example.data.model.AppLanguage
 import com.example.data.model.StudioTab
 import com.example.ui.components.SuyogLoginBrandLogo
@@ -105,12 +119,14 @@ import com.example.ui.theme.GoogleBrandBlue
 import com.example.ui.theme.GoogleBrandGreen
 import com.example.ui.theme.GoogleBrandRed
 import com.example.ui.theme.GoogleBrandYellow
+import com.example.ui.theme.IsLightStudioTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AuthScreen(
     currentLanguage: AppLanguage,
     savedAccountEmail: String? = null,
+    wasExplicitlySignedOut: Boolean = false,
     guestQuotaStatus: GuestQuotaStatus = GuestQuotaStatus(),
     onLanguageChange: (AppLanguage) -> Unit,
     onContinueAsGuest: (StudioTab?) -> Unit = {},
@@ -125,6 +141,7 @@ fun AuthScreen(
     var authMessage by remember { mutableStateOf<String?>(null) }
     var isErrorBanner by remember { mutableStateOf(false) }
     var showTermsSheet by remember { mutableStateOf(false) }
+    var showEmailAuthSheet by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
     var desiredTabAfterAuth by remember { mutableStateOf<StudioTab?>(null) }
 
@@ -159,8 +176,18 @@ fun AuthScreen(
         )
     }
 
+    var autoPromptedAfterGuestLimit by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         visible = true
+    }
+
+    // If all 3 Guest Mode uses are exhausted (and user didn't just explicitly log out), go straight to Google Sign-In
+    LaunchedEffect(guestQuotaStatus.isLimitReached, wasExplicitlySignedOut) {
+        if (guestQuotaStatus.isLimitReached && !wasExplicitlySignedOut && !autoPromptedAfterGuestLimit) {
+            autoPromptedAfterGuestLimit = true
+            launchGoogleSignIn(null)
+        }
     }
 
     val fadeIn by animateFloatAsState(
@@ -185,46 +212,103 @@ fun AuthScreen(
         label = "ambient_glow_pulse"
     )
 
+    val isLightTheme = IsLightStudioTheme
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AuthCanvasBg)
     ) {
-        // Subtle ambient left purple & right rose-violet studio mist
+        // Fresh botanical curved header wave in Light Family theme, or subtle ambient studio mist in Dark themes
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val maxDim = w.coerceAtLeast(h)
 
-            val leftCenter = Offset(w * 0.04f, h * (0.50f + 0.04f * glowPulse))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        AuthGlowLeftViolet.copy(alpha = 0.58f + 0.10f * glowPulse),
-                        AuthGlowLeftViolet.copy(alpha = 0.18f),
-                        Color.Transparent
-                    ),
-                    center = leftCenter,
-                    radius = maxDim * 0.52f
-                ),
-                radius = maxDim * 0.52f,
-                center = leftCenter
-            )
+            if (isLightTheme) {
+                // Curved vibrant fresh-green organic header wave (matching clean family app aesthetic)
+                val wavePath = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w, h * 0.27f)
+                    quadraticTo(
+                        w * 0.50f,
+                        h * (0.37f + 0.015f * glowPulse),
+                        0f,
+                        h * 0.25f
+                    )
+                    close()
+                }
+                drawPath(
+                    path = wavePath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF16A34A),
+                            Color(0xFF22C55E),
+                            Color(0xFF4ADE80)
+                        ),
+                        startY = 0f,
+                        endY = h * 0.38f
+                    )
+                )
 
-            val rightCenter = Offset(w * 0.96f, h * (0.44f - 0.04f * glowPulse))
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        AuthGlowRightRose.copy(alpha = 0.52f + 0.10f * (1f - glowPulse)),
-                        AuthGlowRightRose.copy(alpha = 0.16f),
-                        Color.Transparent
+                // Soft decorative organic leaf circles on the header wave
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.12f),
+                    radius = w * 0.28f,
+                    center = Offset(w * 0.12f, h * 0.08f)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.10f),
+                    radius = w * 0.22f,
+                    center = Offset(w * 0.88f, h * 0.16f)
+                )
+
+                // Soft warm mint ambient wash near bottom
+                val bottomCenter = Offset(w * 0.50f, h * 0.92f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            AuthGlowLeftViolet.copy(alpha = 0.42f),
+                            Color.Transparent
+                        ),
+                        center = bottomCenter,
+                        radius = maxDim * 0.46f
                     ),
-                    center = rightCenter,
-                    radius = maxDim * 0.48f
-                ),
-                radius = maxDim * 0.48f,
-                center = rightCenter
-            )
+                    radius = maxDim * 0.46f,
+                    center = bottomCenter
+                )
+            } else {
+                val leftCenter = Offset(w * 0.04f, h * (0.50f + 0.04f * glowPulse))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            AuthGlowLeftViolet.copy(alpha = 0.58f + 0.10f * glowPulse),
+                            AuthGlowLeftViolet.copy(alpha = 0.18f),
+                            Color.Transparent
+                        ),
+                        center = leftCenter,
+                        radius = maxDim * 0.52f
+                    ),
+                    radius = maxDim * 0.52f,
+                    center = leftCenter
+                )
+
+                val rightCenter = Offset(w * 0.96f, h * (0.44f - 0.04f * glowPulse))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            AuthGlowRightRose.copy(alpha = 0.52f + 0.10f * (1f - glowPulse)),
+                            AuthGlowRightRose.copy(alpha = 0.16f),
+                            Color.Transparent
+                        ),
+                        center = rightCenter,
+                        radius = maxDim * 0.48f
+                    ),
+                    radius = maxDim * 0.48f,
+                    center = rightCenter
+                )
+            }
         }
 
         // Top-right EN / हिन्दी language toggle
@@ -237,27 +321,39 @@ fun AuthScreen(
         ) {
             AppLanguage.entries.forEach { lang ->
                 val selected = currentLanguage == lang
+                val pillBg = if (isLightTheme) {
+                    if (selected) Color.White else Color.White.copy(alpha = 0.22f)
+                } else {
+                    if (selected) AuthPrimaryBtnBg else AuthPillBg
+                }
+                val pillBorder = if (isLightTheme) {
+                    if (selected) Color.White else Color.White.copy(alpha = 0.55f)
+                } else {
+                    if (selected) AuthEmblemMid else AuthPillBorder
+                }
+                val pillText = if (isLightTheme) {
+                    if (selected) Color(0xFF0A5C2E) else Color.White
+                } else {
+                    if (selected) EmeraldOnPrimary else AuthPillText
+                }
                 Surface(
-                    color = if (selected) AuthPrimaryBtnBg else AuthPillBg,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (selected) AuthEmblemMid else AuthPillBorder
-                    ),
+                    color = pillBg,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, pillBorder),
                     modifier = Modifier
                         .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable { onLanguageChange(lang) }
                         .testTag("auth_lang_${lang.wireValue}")
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = lang.nativeLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) EmeraldOnPrimary else AuthPillText
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = pillText
                         )
                     }
                 }
@@ -277,12 +373,12 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Centered Elevated Dark Card
+            // Centered Elevated Family-Friendly Card
             Surface(
                 color = AuthCardBg,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 border = BorderStroke(1.dp, AuthCardBorder),
-                shadowElevation = 18.dp,
+                shadowElevation = if (isLightTheme) 12.dp else 18.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 420.dp)
@@ -290,11 +386,31 @@ fun AuthScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 28.dp, vertical = 34.dp),
+                        .padding(horizontal = 26.dp, vertical = 30.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    // New Suyog AI Studio Sculptural "S" Brand Lockup
+                    // Suyog AI Studio Sculptural "S" Brand Lockup
                     SuyogLoginBrandLogo()
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Cheerful Family-Friendly Badge
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                "परिवार के सभी सदस्यों के लिए सुरक्षित और आसान"
+                            } else {
+                                "Family-Friendly · Safe & Easy for Everyone"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -305,9 +421,9 @@ fun AuthScreen(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(28.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
 
-                    if (authMessage != null) {
+                    authMessage?.let { currentAuthMessage ->
                         Surface(
                             color = if (isErrorBanner) {
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
@@ -325,7 +441,7 @@ fun AuthScreen(
                                 .padding(bottom = 14.dp)
                         ) {
                             Text(
-                                text = authMessage!!,
+                                text = currentAuthMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isErrorBanner) MaterialTheme.colorScheme.onErrorContainer else AuthTextSecondary,
                                 textAlign = TextAlign.Center,
@@ -334,11 +450,11 @@ fun AuthScreen(
                         }
                     }
 
-                    // Primary Google Sign-In Button ONLY (no password form, no guest bypass)
+                    // Primary Google Sign-In Button
                     AuthDarkActionButton(
                         text = if (isSigningIn) {
                             strings.signingIn
-                        } else if (!savedAccountEmail.isNullOrBlank()) {
+                        } else if (!savedAccountEmail.isNullOrBlank() && !wasExplicitlySignedOut) {
                             if (currentLanguage == AppLanguage.HINDI) {
                                 "सेव खाते से जारी रखें"
                             } else {
@@ -369,7 +485,27 @@ fun AuthScreen(
                         onClick = { launchGoogleSignIn(null) }
                     )
 
-                    if (!savedAccountEmail.isNullOrBlank()) {
+                    if (wasExplicitlySignedOut) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            color = AuthPillBg,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, AuthPillBorder)
+                        ) {
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "Google लॉगआउट पूरा हुआ · साइन-इन या गेस्ट चुनें"
+                                } else {
+                                    "Signed out of Google · Choose Sign-In or Guest"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AuthTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
+                    } else if (!savedAccountEmail.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
                             color = ElectricCyan.copy(alpha = 0.12f),
@@ -391,38 +527,118 @@ fun AuthScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    if (!guestQuotaStatus.isLimitReached) {
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                    // Secondary Guest Mode Button (100% Unlimited)
-                    AuthDarkActionButton(
-                        text = if (currentLanguage == AppLanguage.HINDI) {
-                            "गेस्ट मोड में जारी रखें (अनलिमिटेड)"
-                        } else {
-                            "Continue as Guest (Unlimited)"
-                        },
-                        containerColor = AuthSecondaryBtnBg,
-                        borderColor = AuthPillBorder,
-                        textColor = AuthTextSecondary,
-                        isLoading = false,
-                        testTagName = "continue_as_guest_button",
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Filled.PersonOutline,
-                                contentDescription = null,
-                                tint = AuthTextSecondary,
-                                modifier = Modifier.size(20.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(1.dp)
+                                    .background(AuthCardBorder)
                             )
-                        },
-                        onClick = { onContinueAsGuest(null) }
-                    )
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) "या" else "OR",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = AuthTextMuted
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(1.dp)
+                                    .background(AuthCardBorder)
+                            )
+                        }
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        // Secondary Guest Mode Button (Strictly 3 Free Uses)
+                        AuthDarkActionButton(
+                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                "गेस्ट मोड (${guestQuotaStatus.remainingUses}/${guestQuotaStatus.maxTotalUses} बार बाकी)"
+                            } else {
+                                "Continue as Guest (${guestQuotaStatus.remainingUses}/${guestQuotaStatus.maxTotalUses} free)"
+                            },
+                            containerColor = AuthSecondaryBtnBg,
+                            borderColor = AuthPillBorder,
+                            textColor = AuthTextSecondary,
+                            isLoading = false,
+                            testTagName = "continue_as_guest_button",
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Filled.PersonOutline,
+                                    contentDescription = null,
+                                    tint = AuthTextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            onClick = { onContinueAsGuest(null) }
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.40f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("guest_limit_exhausted_notice")
+                        ) {
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "गेस्ट मोड के 3/3 फ्री उपयोग पूरे हो चुके हैं · अनलिमिटेड इस्तेमाल के लिए Google से साइन-इन करें"
+                                } else {
+                                    "Guest Mode 3/3 free uses completed · Sign in with Google for unlimited access"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Optional Email & Password Sign-In / Registration / Forgot Password trigger
+                    TextButton(
+                        onClick = { showEmailAuthSheet = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_email_auth_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Email,
+                            contentDescription = null,
+                            tint = AuthEmblemEnd,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                "ईमेल और पासवर्ड से साइन-इन / रजिस्टर करें"
+                            } else {
+                                "Sign in or Register with Email"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = AuthEmblemEnd,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
                         text = if (currentLanguage == AppLanguage.HINDI) {
-                            "गेस्ट मोड में AI चैट, फ़ोटो और वीडियो पूरी तरह अनलिमिटेड हैं। Google साइन-इन करते ही आपकी सारी हिस्ट्री क्लाउड में सिंक हो जाएगी।"
+                            "गेस्ट मोड सिर्फ़ 3 बार ही इस्तेमाल कर सकते हैं, उसके बाद सीधे Google साइन-इन ज़रूरी है। एक बार Google साइन-इन करने पर यह पेज दोबारा नहीं दिखेगा।"
                         } else {
-                            "Guest Mode includes unlimited AI Chat, Photo & Video. Sign in with Google anytime to sync all history to the cloud."
+                            "Guest Mode is limited to 3 uses, after which Google Sign-In is required. Once signed in with Google, this screen won't appear again unless you log out."
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         color = AuthTextMuted,
@@ -463,19 +679,19 @@ fun AuthScreen(
                 FeatureModePill(
                     label = strings.pillTextToVideo,
                     tag = "pill_text_to_video",
-                    onClick = { launchGoogleSignIn(StudioTab.VIDEO) },
+                    onClick = { launchGoogleSignIn(StudioTab.CREATE) },
                     modifier = Modifier.weight(1f)
                 )
                 FeatureModePill(
                     label = strings.pillImageToVideo,
                     tag = "pill_image_to_video",
-                    onClick = { launchGoogleSignIn(StudioTab.IMAGE) },
+                    onClick = { launchGoogleSignIn(StudioTab.CREATE) },
                     modifier = Modifier.weight(1f)
                 )
                 FeatureModePill(
                     label = strings.pillAiModels,
                     tag = "pill_ai_models",
-                    onClick = { launchGoogleSignIn(StudioTab.CHAT) },
+                    onClick = { launchGoogleSignIn(StudioTab.HOME) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -519,6 +735,249 @@ fun AuthScreen(
             }
         }
     }
+
+    if (showEmailAuthSheet) {
+        EmailAuthBottomSheet(
+            currentLanguage = currentLanguage,
+            onDismiss = { showEmailAuthSheet = false },
+            onAuthSuccess = { verificationSent ->
+                showEmailAuthSheet = false
+                if (verificationSent) {
+                    isErrorBanner = false
+                    authMessage = if (currentLanguage == AppLanguage.HINDI) {
+                        "खाता बन गया! आपके ईमेल पर वेरिफिकेशन लिंक भेजा गया है।"
+                    } else {
+                        "Account created! A verification link has been sent to your email."
+                    }
+                }
+                onGoogleAuthSuccess(desiredTabAfterAuth)
+            }
+        )
+    }
+}
+
+private enum class EmailAuthTab { SIGN_IN, REGISTER, FORGOT_PASSWORD }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EmailAuthBottomSheet(
+    currentLanguage: AppLanguage,
+    onDismiss: () -> Unit,
+    onAuthSuccess: (verificationEmailSent: Boolean) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var activeTab by remember { mutableStateOf(EmailAuthTab.SIGN_IN) }
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var isBusy by remember { mutableStateOf(false) }
+    var feedbackMessage by remember { mutableStateOf<String?>(null) }
+    var isFeedbackError by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(
+        onDismissRequest = { if (!isBusy) onDismiss() },
+        containerColor = AuthCardBg,
+        contentColor = AuthTextPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = when (activeTab) {
+                    EmailAuthTab.SIGN_IN -> if (currentLanguage == AppLanguage.HINDI) "ईमेल से साइन-इन" else "Sign in with Email"
+                    EmailAuthTab.REGISTER -> if (currentLanguage == AppLanguage.HINDI) "नया खाता बनाएं" else "Create Account"
+                    EmailAuthTab.FORGOT_PASSWORD -> if (currentLanguage == AppLanguage.HINDI) "पासवर्ड रीसेट करें" else "Reset Password"
+                },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = AuthTextPrimary
+            )
+
+            // Mode selector pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    EmailAuthTab.SIGN_IN to (if (currentLanguage == AppLanguage.HINDI) "साइन-इन" else "Sign In"),
+                    EmailAuthTab.REGISTER to (if (currentLanguage == AppLanguage.HINDI) "रजिस्टर" else "Register"),
+                    EmailAuthTab.FORGOT_PASSWORD to (if (currentLanguage == AppLanguage.HINDI) "रीसेट" else "Reset")
+                ).forEach { (tab, label) ->
+                    val selected = activeTab == tab
+                    Surface(
+                        color = if (selected) AuthPrimaryBtnBg else AuthSecondaryBtnBg,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, if (selected) AuthPrimaryBtnBorder else AuthPillBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(enabled = !isBusy) {
+                                activeTab = tab
+                                feedbackMessage = null
+                                isFeedbackError = false
+                            }
+                            .testTag("email_auth_tab_${tab.name.lowercase()}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) EmeraldOnPrimary else AuthTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            feedbackMessage?.let { msg ->
+                Surface(
+                    color = if (isFeedbackError) {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isFeedbackError) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
+            if (activeTab == EmailAuthTab.REGISTER) {
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it },
+                    label = { Text(if (currentLanguage == AppLanguage.HINDI) "आपका नाम" else "Full Name") },
+                    singleLine = true,
+                    enabled = !isBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("email_auth_name_input")
+                )
+            }
+
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it },
+                label = { Text(if (currentLanguage == AppLanguage.HINDI) "ईमेल पता" else "Email Address") },
+                singleLine = true,
+                enabled = !isBusy,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("email_auth_email_input")
+            )
+
+            if (activeTab != EmailAuthTab.FORGOT_PASSWORD) {
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text(if (currentLanguage == AppLanguage.HINDI) "पासवर्ड (कम से कम 6 अक्षर)" else "Password (min 6 characters)") },
+                    singleLine = true,
+                    enabled = !isBusy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("email_auth_password_input")
+                )
+            }
+
+            Button(
+                onClick = {
+                    if (isBusy) return@Button
+                    isBusy = true
+                    feedbackMessage = null
+                    isFeedbackError = false
+                    scope.launch {
+                        val outcome = when (activeTab) {
+                            EmailAuthTab.SIGN_IN -> EmailPasswordAuthHelper.signIn(email, password)
+                            EmailAuthTab.REGISTER -> EmailPasswordAuthHelper.register(displayName, email, password)
+                            EmailAuthTab.FORGOT_PASSWORD -> EmailPasswordAuthHelper.sendPasswordReset(email)
+                        }
+                        isBusy = false
+                        when (outcome) {
+                            is EmailAuthOutcome.Success -> onAuthSuccess(outcome.verificationEmailSent)
+                            is EmailAuthOutcome.PasswordResetSent -> {
+                                isFeedbackError = false
+                                feedbackMessage = if (currentLanguage == AppLanguage.HINDI) {
+                                    "पासवर्ड रीसेट लिंक ${outcome.email} पर भेज दिया गया है।"
+                                } else {
+                                    "Password reset email sent to ${outcome.email}."
+                                }
+                            }
+                            is EmailAuthOutcome.Error -> {
+                                isFeedbackError = true
+                                feedbackMessage = outcome.message
+                            }
+                        }
+                    }
+                },
+                enabled = !isBusy,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AuthPrimaryBtnBg,
+                    contentColor = EmeraldOnPrimary
+                ),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("email_auth_submit_button")
+            ) {
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = EmeraldOnPrimary,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text(
+                        text = when (activeTab) {
+                            EmailAuthTab.SIGN_IN -> if (currentLanguage == AppLanguage.HINDI) "साइन-इन करें" else "Sign In"
+                            EmailAuthTab.REGISTER -> if (currentLanguage == AppLanguage.HINDI) "खाता बनाएं" else "Create Account"
+                            EmailAuthTab.FORGOT_PASSWORD -> if (currentLanguage == AppLanguage.HINDI) "रीसेट लिंक भेजें" else "Send Reset Link"
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+
+            TextButton(
+                onClick = { if (!isBusy) onDismiss() },
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(
+                    text = if (currentLanguage == AppLanguage.HINDI) "बंद करें" else "Close",
+                    color = AuthTextSecondary
+                )
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
 }
 
 @Composable
@@ -550,11 +1009,12 @@ private fun AuthDarkActionButton(
         label = "auth_btn_scale"
     )
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(999.dp)
 
     Surface(
         color = containerColor,
         shape = shape,
+        shadowElevation = if (IsLightStudioTheme) 3.dp else 0.dp,
         border = BorderStroke(
             width = 1.dp,
             color = if (isHovered) AuthEmblemMid.copy(alpha = 0.65f) else borderColor
@@ -614,10 +1074,11 @@ private fun FeatureModePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(16.dp)
     Surface(
         color = AuthPillBg,
         shape = shape,
+        shadowElevation = if (IsLightStudioTheme) 2.dp else 0.dp,
         border = BorderStroke(1.dp, AuthPillBorder),
         modifier = modifier
             .height(52.dp)

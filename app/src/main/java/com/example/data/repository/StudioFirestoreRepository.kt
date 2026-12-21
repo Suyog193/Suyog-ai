@@ -322,11 +322,17 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
         return try {
             val uid = requireUid()
             path = "users/$uid/chatSessions/$sessionId"
-            val msgs = messagesCol(uid, sessionId).limit(200).get().await()
-            val batch = db.batch()
-            msgs.documents.forEach { batch.delete(it.reference) }
-            batch.delete(sessionsCol(uid).document(sessionId))
-            batch.commit().await()
+            // Delete message subcollection in bounded batches (Firestore batch limit is 500 ops)
+            // so long conversations (>200 messages) never leave orphaned message documents.
+            while (true) {
+                val chunk = messagesCol(uid, sessionId).limit(400).get().await()
+                if (chunk.isEmpty) break
+                val msgBatch = db.batch()
+                chunk.documents.forEach { msgBatch.delete(it.reference) }
+                msgBatch.commit().await()
+                if (chunk.size() < 400) break
+            }
+            sessionsCol(uid).document(sessionId).delete().await()
             Result.success(Unit)
         } catch (err: CancellationException) {
             throw err

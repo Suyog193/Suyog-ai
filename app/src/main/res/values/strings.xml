@@ -7,4 +7,11 @@
     <string name="cd_attach_image">Attach photo from Android Photo Picker</string>
     <string name="cd_send_prompt">Send prompt to Suyog AI</string>
     <string name="cd_generated_image">AI generated studio artwork</string>
+    <string name="cd_voice_input">Start voice dictation</string>
+    <string name="cd_stop_voice_input">Stop voice dictation</string>
+    <string name="cd_voice_language">Choose speech recognition language</string>
+    <string name="voice_permission_denied">Microphone permission is required for voice typing. Enable it in Settings to speak prompts.</string>
+    <string name="voice_unavailable">Speech recognition is unavailable on this device.</string>
+    <string name="splash_version_label">Version</string>
+    <string name="splash_updated_badge">Updated</string>
 </resources>

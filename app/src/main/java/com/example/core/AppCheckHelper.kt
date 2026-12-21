@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import androidx.core.content.edit
 import com.example.BuildConfig
+import com.example.R
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
@@ -16,7 +18,6 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 // Dedicated metadata store so we only use DebugAppCheckProviderFactory when an authorized
 // debug token was actually injected via launch Intent (e.g., AI Studio emulator/CI), and
@@ -53,12 +54,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             val injectedToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
             if (!injectedToken.isNullOrEmpty()) {
                 // CRITICAL: MUST use synchronous commit() before installing DebugAppCheckProviderFactory.
-                debugStore.edit()
-                    .putString(DEBUG_SECRET_KEY, injectedToken)
-                    .commit()
-                metaPrefs.edit()
-                    .putBoolean(KEY_INJECTED_DEBUG_TOKEN, true)
-                    .commit()
+                debugStore.edit(commit = true) {
+                    putString(DEBUG_SECRET_KEY, injectedToken)
+                }
+                metaPrefs.edit(commit = true) {
+                    putBoolean(KEY_INJECTED_DEBUG_TOKEN, true)
+                }
                 appCheck.installAppCheckProviderFactory(
                     DebugAppCheckProviderFactory.getInstance()
                 )
@@ -79,25 +80,16 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         // Universal multi-device path (all real Android phones + release builds):
-        // Safely look up recaptcha_site_key via getIdentifier to prevent Resources.NotFoundException.
-        val resId = context.resources.getIdentifier(
-            RECAPTCHA_SITE_KEY_RES,
-            "string",
-            context.packageName
-        )
-        if (resId != 0) {
-            val siteKey = context.getString(resId).trim()
-            if (siteKey.isNotBlank()) {
-                appCheck.installAppCheckProviderFactory(
-                    RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                )
-                Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for universal multi-device access.")
-                return
-            } else {
-                Log.e(TAG, "recaptcha_site_key resource string is blank.")
-            }
+        // Direct R.string reference ensures R8 resource shrinking preserves recaptcha_site_key.
+        val siteKey = runCatching { context.getString(R.string.recaptcha_site_key).trim() }.getOrDefault("")
+        if (siteKey.isNotBlank()) {
+            appCheck.installAppCheckProviderFactory(
+                RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+            )
+            Log.d(TAG, "RecaptchaAppCheckProviderFactory installed for universal multi-device access.")
+            return
         } else {
-            Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+            Log.e(TAG, "recaptcha_site_key resource string is blank or missing.")
         }
 
         // Fallback only if site key resource is completely absent in a debug build.

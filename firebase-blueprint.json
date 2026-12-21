@@ -225,7 +225,7 @@
         "notificationsEnabled": { "type": "boolean" },
         "deploymentStatus": { "type": "string", "enum": ["LIVE", "ROLLOUT", "STAGING", "PAUSED", "ROLLED_BACK"] },
         "updateDeploymentUrl": { "type": "string" },
-        "themePreset": { "type": "string", "enum": ["EMERALD_AMOLED", "CLASSIC_CYAN", "ROYAL_GOLD_AMOLED", "CRIMSON_AMOLED"] },
+        "themePreset": { "type": "string", "enum": ["FRESH_MINT_FAMILY", "EMERALD_AMOLED", "CLASSIC_CYAN", "ROYAL_GOLD_AMOLED", "CRIMSON_AMOLED"] },
         "smoothnessPreset": { "type": "string", "enum": ["ULTRA_SMOOTH", "BALANCED", "REDUCED_MOTION"] },
         "enableUnlimitedAi": { "type": "boolean" },
         "enableUltra4kMedia": { "type": "boolean" },

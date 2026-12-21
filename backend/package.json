@@ -1,0 +1,17 @@
+{
+  "name": "suyog-ai-studio-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Modular Vercel-compatible AI gateway and update backend for Suyog AI Studio",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "check": "node --check api/health.js api/chat.js api/image.js api/video.js api/voice/chat.js api/voice/tts.js api/update/check.js api/update/download.js middleware/authAndRateLimit.js services/providerRouter.js services/usage.js services/queue.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.1",
+    "openai": "^4.77.0"
+  }
+}

@@ -5,12 +5,43 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.util.Locale
 
 enum class StudioTab(val route: String, val label: String) {
-    CHAT("chat", "Chat"),
-    IMAGE("image", "Image"),
-    VIDEO("video", "Video"),
-    VAULT("vault", "Vault")
+    HOME("home", "Home"),
+    EXPLORE("explore", "Explore"),
+    CREATE("create", "Create"),
+    LIBRARY("library", "Library"),
+    PROFILE("profile", "Profile");
+
+    companion object {
+        /** Maps both current 5-tab routes and legacy 4-tab routes cleanly so upgrades never break. */
+        fun fromSavedRoute(raw: String?): StudioTab = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "home" -> HOME
+            "explore" -> EXPLORE
+            "create", "chat", "image", "video" -> CREATE
+            "library", "vault" -> LIBRARY
+            "profile" -> PROFILE
+            else -> HOME
+        }
+    }
+}
+
+enum class CreateToolMode(
+    val wireValue: String,
+    val labelEn: String,
+    val labelHi: String
+) {
+    IMAGE("image", "Image", "फ़ोटो"),
+    VIDEO("video", "Video", "वीडियो"),
+    CHAT("chat", "Chat", "चैट"),
+    VOICE("voice", "Voice", "वॉइस"),
+    PHOTO_EDITOR("photo_editor", "Photo Editor", "फ़ोटो एडिट");
+
+    companion object {
+        fun fromWire(raw: String?): CreateToolMode =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: IMAGE
+    }
 }
 
 enum class AppLanguage(val wireValue: String, val nativeLabel: String, val shortCode: String) {
@@ -28,13 +59,28 @@ enum class AppSmoothnessMode(
     val labelEn: String,
     val labelHi: String
 ) {
-    ULTRA_SMOOTH("ULTRA_SMOOTH", "Ultra Smooth", "अल्ट्रा स्मूथ"),
-    BALANCED("BALANCED", "Balanced", "बैलेंस्ड"),
+    ULTRA_SMOOTH("ULTRA_SMOOTH", "Ultra Smooth (244Hz)", "अल्ट्रा स्मूथ (244Hz)"),
+    BALANCED("BALANCED", "Balanced (90Hz)", "बैलेंस्ड (90Hz)"),
     REDUCED_MOTION("REDUCED_MOTION", "Reduced Motion", "कम एनिमेशन");
 
     companion object {
         fun fromWire(raw: String?): AppSmoothnessMode =
             entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: ULTRA_SMOOTH
+    }
+}
+
+enum class AppTheme(
+    val wireValue: String,
+    val labelEn: String,
+    val labelHi: String
+) {
+    LIGHT("LIGHT", "Light", "लाइट"),
+    DARK("DARK", "Dark", "डार्क"),
+    SYSTEM("SYSTEM", "System", "सिस्टम");
+
+    companion object {
+        fun fromWire(raw: String?): AppTheme =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: LIGHT
     }
 }
 
@@ -44,21 +90,23 @@ enum class AppThemePreset(
     val labelHi: String,
     val swatchHex: Long
 ) {
-    EMERALD_AMOLED("EMERALD_AMOLED", "Emerald AMOLED", "एमराल्ड AMOLED", 0xFF35E06C),
-    CLASSIC_CYAN("CLASSIC_CYAN", "Electric Cyan", "इलेक्ट्रिक सियान", 0xFF28D7F4),
-    ROYAL_GOLD_AMOLED("ROYAL_GOLD_AMOLED", "Royal Gold", "रॉयल गोल्ड", 0xFFF5B942),
-    CRIMSON_AMOLED("CRIMSON_AMOLED", "Crimson Neon", "क्रिमसन नियॉन", 0xFFFF4D6D);
+    BRIGHT_SKY_FAMILY("BRIGHT_SKY_FAMILY", "Bright Blue & Purple", "ब्राइट ब्लू और पर्पल", 0xFF2563EB),
+    FRESH_MINT_FAMILY("FRESH_MINT_FAMILY", "Fresh Mint Family", "फ्रेश मिंट फैमिली", 0xFF16A34A),
+    EMERALD_AMOLED("EMERALD_AMOLED", "Emerald Dark", "एमराल्ड डार्क", 0xFF35E06C),
+    CLASSIC_CYAN("CLASSIC_CYAN", "Electric Cyan Dark", "इलेक्ट्रिक सियान", 0xFF28D7F4),
+    ROYAL_GOLD_AMOLED("ROYAL_GOLD_AMOLED", "Royal Gold Dark", "रॉयल गोल्ड", 0xFFF5B942),
+    CRIMSON_AMOLED("CRIMSON_AMOLED", "Crimson Dark", "क्रिमसन नियॉन", 0xFFFF4D6D);
 
     companion object {
         fun fromWire(raw: String?): AppThemePreset =
-            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: EMERALD_AMOLED
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: BRIGHT_SKY_FAMILY
     }
 }
 
 data class AppliedReleaseBundle(
     val versionName: String = "",
     val versionCode: Int = 0,
-    val themePreset: AppThemePreset = AppThemePreset.EMERALD_AMOLED,
+    val themePreset: AppThemePreset = AppThemePreset.BRIGHT_SKY_FAMILY,
     val smoothnessMode: AppSmoothnessMode = AppSmoothnessMode.ULTRA_SMOOTH,
     val enableUnlimitedAi: Boolean = true,
     val enableUltra4kMedia: Boolean = true,
@@ -86,45 +134,59 @@ enum class ChatAiEngine(
 ) {
     AUTO(
         wireValue = "AUTO",
-        labelEn = "Auto All-AI",
-        labelHi = "ऑटो ऑल-AI",
-        subtitleEn = "Smart router across Gemini, ChatGPT, Claude, Blackbox & 3P AI",
-        subtitleHi = "Gemini, ChatGPT, Claude, Blackbox व थर्ड-पार्टी AI स्मार्ट राउटर"
+        labelEn = "Auto Ultimate",
+        labelHi = "ऑटो अल्टीमेट",
+        subtitleEn = "Smart flagship router: Google, Google AI, ChatGPT, Claude, Blackbox & Emergent",
+        subtitleHi = "Google, Google AI, ChatGPT, Claude, Blackbox व Emergent स्मार्ट राउटर"
+    ),
+    GOOGLE_SEARCH(
+        wireValue = "GOOGLE_SEARCH",
+        labelEn = "Google Search",
+        labelHi = "Google सर्च",
+        subtitleEn = "Real-time Google Search + live web synthesis",
+        subtitleHi = "रियल-टाइम Google सर्च + लाइव वेब जवाब"
     ),
     GEMINI(
         wireValue = "GEMINI",
-        labelEn = "Gemini",
-        labelHi = "Gemini",
-        subtitleEn = "Google Gemini fast multimodal AI",
-        subtitleHi = "Google Gemini तेज़ मल्टीमोडल AI"
+        labelEn = "Google AI Ultra",
+        labelHi = "Google AI अल्ट्रा",
+        subtitleEn = "Google Gemini 4 flagship multimodal AI",
+        subtitleHi = "Google Gemini 4 फ्लैगशिप मल्टीमोडल AI"
     ),
     CHATGPT(
         wireValue = "CHATGPT",
-        labelEn = "ChatGPT",
-        labelHi = "ChatGPT",
-        subtitleEn = "OpenAI GPT / OpenAI-compatible AI engine",
-        subtitleHi = "OpenAI GPT / चैटजीपीटी इंजन"
+        labelEn = "ChatGPT Ultra",
+        labelHi = "ChatGPT अल्ट्रा",
+        subtitleEn = "OpenAI GPT-5 / GPT-4.1 flagship engine",
+        subtitleHi = "OpenAI GPT-5 / GPT-4.1 फ्लैगशिप इंजन"
     ),
     CLAUDE(
         wireValue = "CLAUDE",
-        labelEn = "Claude",
-        labelHi = "Claude",
-        subtitleEn = "Anthropic Claude reasoning & writing AI",
-        subtitleHi = "Anthropic Claude स्मार्ट लेखन व लॉजिक AI"
+        labelEn = "Claude Opus",
+        labelHi = "Claude ओपस",
+        subtitleEn = "Anthropic Claude Opus 4 / Sonnet 4 flagship AI",
+        subtitleHi = "Anthropic Claude Opus 4 / Sonnet 4 फ्लैगशिप AI"
     ),
     BLACKBOX(
         wireValue = "BLACKBOX",
-        labelEn = "Blackbox",
-        labelHi = "Blackbox",
-        subtitleEn = "Blackbox AI coding, debugging & instant answers",
-        subtitleHi = "Blackbox AI कोडिंग, टेक व तेज़ जवाब"
+        labelEn = "Blackbox Pro",
+        labelHi = "Blackbox प्रो",
+        subtitleEn = "Blackbox AI Pro coding, debugging & deep research",
+        subtitleHi = "Blackbox AI प्रो कोडिंग, टेक व तेज़ जवाब"
+    ),
+    EMERGENT(
+        wireValue = "EMERGENT",
+        labelEn = "Emergent AI",
+        labelHi = "Emergent AI",
+        subtitleEn = "Emergent flagship agentic chat & developer AI",
+        subtitleHi = "Emergent फ्लैगशिप एजेंटिक और डेवलपर AI"
     ),
     THIRD_PARTY(
         wireValue = "THIRD_PARTY",
         labelEn = "3P Open AI",
         labelHi = "थर्ड-पार्टी AI",
-        subtitleEn = "Free unlimited open third-party AI gateway",
-        subtitleHi = "फ्री अनलिमिटेड थर्ड-पार्टी ओपन AI"
+        subtitleEn = "Unlimited open third-party AI gateway",
+        subtitleHi = "अनलिमिटेड थर्ड-पार्टी ओपन AI"
     );
 
     companion object {
@@ -139,22 +201,28 @@ enum class ThirdPartyImageEngine(
     val labelHi: String,
     val modelTag: String
 ) {
+    ADOBE_FIREFLY_ULTRA(
+        wireValue = "ADOBE_FIREFLY_ULTRA",
+        labelEn = "Adobe Firefly Ultra",
+        labelHi = "Adobe Firefly अल्ट्रा",
+        modelTag = "adobe-firefly-v3-ultra"
+    ),
     AUTO_UNLIMITED(
         wireValue = "AUTO_UNLIMITED",
-        labelEn = "Auto Unlimited 3P",
-        labelHi = "ऑटो अनलिमिटेड 3P",
-        modelTag = "3p-auto-flux-horde"
+        labelEn = "Auto Ultra (Firefly + FLUX)",
+        labelHi = "ऑटो अल्ट्रा (Firefly + FLUX)",
+        modelTag = "auto-firefly-flux-ultra"
     ),
     POLLINATIONS_FLUX(
         wireValue = "POLLINATIONS_FLUX",
-        labelEn = "FLUX Pro 3P",
-        labelHi = "FLUX प्रो 3P",
+        labelEn = "FLUX Pro",
+        labelHi = "FLUX प्रो",
         modelTag = "pollinations-flux"
     ),
     POLLINATIONS_TURBO(
         wireValue = "POLLINATIONS_TURBO",
-        labelEn = "Turbo Fast 3P",
-        labelHi = "टर्बो फ़ास्ट 3P",
+        labelEn = "Turbo Fast",
+        labelHi = "टर्बो फ़ास्ट",
         modelTag = "pollinations-turbo"
     ),
     AI_HORDE_SDXL(
@@ -167,6 +235,157 @@ enum class ThirdPartyImageEngine(
     companion object {
         fun fromWire(raw: String?): ThirdPartyImageEngine =
             entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: AUTO_UNLIMITED
+    }
+}
+
+enum class VideoGenerationEngine(
+    val wireValue: String,
+    val labelEn: String,
+    val labelHi: String,
+    val subtitleEn: String,
+    val subtitleHi: String
+) {
+    GOOGLE_FLOW(
+        wireValue = "GOOGLE_FLOW",
+        labelEn = "Google Flow (Veo 3.1)",
+        labelHi = "गूगल फ्लो (Veo 3.1)",
+        subtitleEn = "Smooth 1080p AI video with native dialogue, SFX & clear stereo audio via Google Flow / Veo 3.1 (requires FAL_API_KEY in Secrets; auto-falls back to YouTube Studio if missing).",
+        subtitleHi = "गूगल फ्लो / Veo 3.1 से स्मूथ 1080p वीडियो + साफ़ डायलॉग और म्यूज़िक (Secrets में FAL_API_KEY ज़रूरी; न होने पर यूट्यूब स्टूडियो से ऑटो रेंडर)।"
+    ),
+    YOUTUBE_ENGINE(
+        wireValue = "YOUTUBE_ENGINE",
+        labelEn = "YouTube Studio Engine",
+        labelHi = "यूट्यूब स्टूडियो इंजन",
+        subtitleEn = "Note: YouTube has no public AI video-gen API. Renders ultra-smooth 30 FPS Shorts (9:16) / HD (16:9) MP4 on-device with crisp multi-voice dialogue & auto-ducked stereo BGM, plus 1-tap YouTube upload.",
+        subtitleHi = "नोट: YouTube कोई पब्लिक AI वीडियो API नहीं देता। यह इंजन डिवाइस पर 30 FPS स्मूथ Shorts/HD MP4 + साफ़ डायलॉग व BGM बनाकर सीधे YouTube अपलोड खोलता है।"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): VideoGenerationEngine = when (raw?.trim()?.uppercase()) {
+            "YOUTUBE", "YOUTUBE_ENGINE", "UNLIMITED_STUDIO" -> YOUTUBE_ENGINE
+            "GOOGLE_FLOW", "FLOW", "VEO_3_ULTRA", "VEO3", "AUTO_ULTIMATE" -> GOOGLE_FLOW
+            else -> GOOGLE_FLOW
+        }
+    }
+}
+
+enum class BgmMood(
+    val wireValue: String,
+    val labelEn: String,
+    val labelHi: String,
+    val musicDescription: String
+) {
+    EPIC_CINEMATIC(
+        wireValue = "EPIC_CINEMATIC",
+        labelEn = "Epic Cinematic",
+        labelHi = "एपिक सिनेमैटिक",
+        musicDescription = "sweeping orchestral strings, deep cinematic horns, and rising heroic drums"
+    ),
+    ROMANTIC_ACOUSTIC(
+        wireValue = "ROMANTIC_ACOUSTIC",
+        labelEn = "Romantic Acoustic",
+        labelHi = "रोमांटिक अकूस्टिक",
+        musicDescription = "warm emotional piano chords, gentle acoustic guitar plucks, and soft strings"
+    ),
+    SUSPENSE_THRILLER(
+        wireValue = "SUSPENSE_THRILLER",
+        labelEn = "Suspense Thriller",
+        labelHi = "सस्पेंस थ्रिलर",
+        musicDescription = "tense low sub-bass pulse, eerie minor-key strings, and heartbeat percussion"
+    ),
+    UPBEAT_ACTION(
+        wireValue = "UPBEAT_ACTION",
+        labelEn = "Upbeat Action",
+        labelHi = "एक्शन बीट्स",
+        musicDescription = "high-energy driving synth bass, punchy percussion rhythm, and adrenaline risers"
+    ),
+    COMEDY_PLAYFUL(
+        wireValue = "COMEDY_PLAYFUL",
+        labelEn = "Playful Comedy",
+        labelHi = "फनी कॉमेडी",
+        musicDescription = "bouncy pizzicato plucks, lighthearted marimba melody, and cheerful groove"
+    ),
+    CYBERPUNK_SYNTH(
+        wireValue = "CYBERPUNK_SYNTH",
+        labelEn = "Cyberpunk Synth",
+        labelHi = "साइबरपंक सिंथ",
+        musicDescription = "futuristic neon synthwave arpeggios, shimmering pads, and crisp electronic pulse"
+    ),
+    DEVOTIONAL_PEACEFUL(
+        wireValue = "DEVOTIONAL_PEACEFUL",
+        labelEn = "Devotional & Spiritual",
+        labelHi = "भक्ति व शांतिपूर्ण",
+        musicDescription = "serene meditative tanpura drone, warm bansuri-inspired harmonic notes, and temple chimes"
+    ),
+    CALM_NATURE(
+        wireValue = "CALM_NATURE",
+        labelEn = "Calm Nature",
+        labelHi = "शांत नेचर",
+        musicDescription = "peaceful ambient acoustic chords, airy breeze harmonics, and gentle warm melody"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): BgmMood =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+                ?: inferFromText(raw.orEmpty())
+
+        fun inferFromText(text: String): BgmMood {
+            val lower = text.lowercase()
+            return when {
+                listOf("love", "romantic", "couple", "wedding", "pyar", "mohabbat", "heart", "date", "shaadi").any { it in lower } ->
+                    ROMANTIC_ACOUSTIC
+                listOf("horror", "ghost", "scary", "thriller", "mystery", "dark", "suspense", "bhoot", "darr", "detective", "crime").any { it in lower } ->
+                    SUSPENSE_THRILLER
+                listOf("cyberpunk", "neon", "sci-fi", "scifi", "robot", "futuristic", "space", "ai ", "tech", "matrix").any { it in lower } ->
+                    CYBERPUNK_SYNTH
+                listOf("funny", "comedy", "joke", "laugh", "cartoon", "prank", "masti", "hasna", "cute", "dog", "cat", "kid").any { it in lower } ->
+                    COMEDY_PLAYFUL
+                listOf("temple", "bhakti", "god", "shiva", "krishna", "ram", "mandir", "prayer", "spiritual", "yoga", "meditat", "devotional", "aarti").any { it in lower } ->
+                    DEVOTIONAL_PEACEFUL
+                listOf("fight", "chase", "battle", "race", "car", "action", "sports", "cricket", "football", "gym", "workout", "run").any { it in lower } ->
+                    UPBEAT_ACTION
+                listOf("nature", "forest", "mountain", "river", "ocean", "rain", "sunrise", "sunset", "garden", "village", "calm", "peace", "travel").any { it in lower } ->
+                    CALM_NATURE
+                else -> EPIC_CINEMATIC
+            }
+        }
+    }
+}
+
+enum class VoiceTone(
+    val wireValue: String,
+    val pitch: Float,
+    val speechRate: Float
+) {
+    DEEP_MALE("DEEP_MALE", 0.84f, 0.95f),
+    WARM_FEMALE("WARM_FEMALE", 1.18f, 0.99f),
+    YOUTHFUL("YOUTHFUL", 1.10f, 1.05f),
+    DRAMATIC("DRAMATIC", 0.90f, 0.90f),
+    NARRATOR("NARRATOR", 0.96f, 0.95f);
+
+    companion object {
+        fun fromWire(raw: String?): VoiceTone =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) } ?: NARRATOR
+    }
+}
+
+data class SceneDialogueLine(
+    val speaker: String,
+    val spokenTo: String = "",
+    val line: String,
+    val voiceTone: VoiceTone = VoiceTone.NARRATOR
+) {
+    fun formattedSubtitle(): String {
+        val cleanLine = line.trim()
+        val cleanSpeaker = speaker.trim()
+        val cleanTarget = spokenTo.trim()
+        return when {
+            cleanSpeaker.isNotBlank() && cleanTarget.isNotBlank() && !cleanTarget.equals(cleanSpeaker, ignoreCase = true) ->
+                "$cleanSpeaker → $cleanTarget: \"$cleanLine\""
+            cleanSpeaker.isNotBlank() ->
+                "$cleanSpeaker: \"$cleanLine\""
+            else -> cleanLine
+        }
     }
 }
 
@@ -209,6 +428,41 @@ enum class ImageResolutionOption(
     companion object {
         fun fromWire(raw: String?): ImageResolutionOption =
             entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: SIZE_1K
+    }
+}
+
+enum class ImageSpeedMode(
+    val wireValue: String,
+    val labelEn: String,
+    val labelHi: String,
+    val hintEn: String,
+    val hintHi: String
+) {
+    FAST(
+        wireValue = "FAST",
+        labelEn = "Fast (~5s)",
+        labelHi = "फ़ास्ट (~5s)",
+        hintEn = "Lowest latency · Turbo engine · Instant display + async QC",
+        hintHi = "सबसे तेज़ · टर्बो इंजन · तुरंत रिज़ल्ट + बैकग्राउंड QC"
+    ),
+    BALANCED(
+        wireValue = "BALANCED",
+        labelEn = "Balanced",
+        labelHi = "बैलेंस्ड",
+        hintEn = "Fast FLUX/Firefly speed + subject lock + async Vision QC",
+        hintHi = "तेज़ FLUX/Firefly + सब्जेक्ट लॉक + स्मार्ट QC"
+    ),
+    HIGH_QUALITY(
+        wireValue = "HIGH_QUALITY",
+        labelEn = "High Quality",
+        labelHi = "हाई क्वालिटी",
+        hintEn = "Full Prompt Intelligence + synchronous Vision QC + auto-retry",
+        hintHi = "फुल प्रॉम्प्ट इंटेलिजेंस + सिंक विज़न QC + ऑटो-रिट्राई"
+    );
+
+    companion object {
+        fun fromWire(raw: String?): ImageSpeedMode =
+            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: BALANCED
     }
 }
 
@@ -327,6 +581,7 @@ enum class VideoDurationTarget(
     val sceneCount: Int,
     val secondsPerScene: Int
 ) {
+    TURBO_6S("6S", "6s · Turbo", "6s · टर्बो", 2, 3),
     FAST_9S("9S", "9s · Fast", "9s · तेज़", 3, 3),
     QUICK_16S("16S", "16s · 4 shots", "16s · 4 सीन", 4, 4),
     STANDARD_32S("32S", "32s · 8 shots", "32s · 8 सीन", 8, 4),
@@ -385,7 +640,7 @@ data class ValidatedMediaInfo(
 
     val fileSizeLabel: String
         get() = when {
-            fileSizeBytes >= 1_048_576L -> String.format("%.1f MB", fileSizeBytes / 1_048_576.0)
+            fileSizeBytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", fileSizeBytes / 1_048_576.0)
             fileSizeBytes >= 1024L -> "${fileSizeBytes / 1024L} KB"
             else -> "$fileSizeBytes B"
         }
@@ -487,7 +742,11 @@ data class StoryboardScene(
     val caption: String,
     val cameraMotion: CameraMotion,
     val durationSeconds: Int,
-    val localFramePath: String? = null
+    val localFramePath: String? = null,
+    val sceneAction: String = "",
+    val dialogueLines: List<SceneDialogueLine> = emptyList(),
+    val bgmMood: BgmMood = BgmMood.EPIC_CINEMATIC,
+    val bgmCue: String = ""
 )
 
 data class VideoStoryboard(
@@ -495,7 +754,10 @@ data class VideoStoryboard(
     val styleSummary: String,
     val scenes: List<StoryboardScene>,
     val characterBible: String = "",
-    val visualStyleGuide: String = ""
+    val visualStyleGuide: String = "",
+    val videoCategory: String = "",
+    val storySummary: String = "",
+    val musicTheme: String = ""
 ) {
     val totalDurationSeconds: Int
         get() = scenes.sumOf { it.durationSeconds }

@@ -35,10 +35,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -201,9 +204,9 @@ fun VideoStudioScreen(
                     )
                     Text(
                         text = if (currentLanguage == AppLanguage.HINDI) {
-                            "अनलिमिटेड 3P AI वीडियो इंजन (FLUX · Turbo · AI Horde) → MP4 रील"
+                            "गूगल फ्लो (Veo 3.1) · यूट्यूब स्टूडियो (30 FPS स्मूथ + साफ़ ऑडियो)"
                         } else {
-                            "Unlimited 3P AI Video Engine (FLUX · Turbo · AI Horde) → MP4"
+                            "Google Flow (Veo 3.1) · YouTube Studio (30 FPS Smooth + Clear Audio)"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = ElectricCyan
@@ -251,27 +254,169 @@ fun VideoStudioScreen(
                             .testTag("video_concept_input")
                     )
 
-                    // Unlimited 3P Video Scene Engine Selector
+                    // MODULE 2 & 3: Video Negative Prompt + Optional Enhanced Prompt Preview
+                    OutlinedTextField(
+                        value = uiModel.negativePrompt,
+                        onValueChange = { viewModel.updateVideoNegativePrompt(it) },
+                        label = {
+                            Text(
+                                if (currentLanguage == AppLanguage.HINDI) {
+                                    "नेगेटिव प्रॉम्प्ट (क्या हटाना है - वैकल्पिक)"
+                                } else {
+                                    "Video Negative Prompt — Exclude unwanted elements (optional)"
+                                }
+                            )
+                        },
+                        placeholder = {
+                            Text("e.g. no unrelated people, no sudden scene cuts, no watermark")
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("video_negative_prompt_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                dismissKeyboard()
+                                viewModel.enhanceVideoConceptPreview()
+                            },
+                            enabled = uiModel.concept.isNotBlank() && !uiModel.enhancingConcept && !isBusy,
+                            modifier = Modifier.testTag("video_enhance_preview_button")
+                        ) {
+                            if (uiModel.enhancingConcept) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text(
+                                if (currentLanguage == AppLanguage.HINDI) {
+                                    "स्मार्ट प्रॉम्प्ट प्रीव्यू"
+                                } else {
+                                    "Smart Enhance Preview"
+                                }
+                            )
+                        }
+                    }
+
+                    uiModel.enhancedPlanPreview?.let { plan ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (plan.hasContradiction) MaterialTheme.colorScheme.error else ElectricCyan.copy(alpha = 0.5f)
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("video_enhanced_preview_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Subject Lock: ${plan.mainSubject}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = ElectricCyan
+                                )
+                                if (plan.hasContradiction && plan.clarificationQuestion.isNotBlank()) {
+                                    Text(
+                                        text = plan.clarificationQuestion,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                Text(
+                                    text = plan.enhancedPrompt,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                if (plan.negativePrompt.isNotBlank()) {
+                                    Text(
+                                        text = "Scene Exclusions: ${plan.negativePrompt}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = { viewModel.dismissVideoEnhancedPreview() },
+                                        modifier = Modifier.testTag("video_preview_dismiss_button")
+                                    ) {
+                                        Text(if (currentLanguage == AppLanguage.HINDI) "बंद करें" else "Dismiss")
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Button(
+                                        onClick = {
+                                            viewModel.updateVideoConcept(plan.enhancedPrompt)
+                                            if (plan.negativePrompt.isNotBlank()) {
+                                                viewModel.updateVideoNegativePrompt(plan.negativePrompt)
+                                            }
+                                            viewModel.dismissVideoEnhancedPreview()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ElectricCyan,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("video_preview_apply_button")
+                                    ) {
+                                        Text(if (currentLanguage == AppLanguage.HINDI) "लागू करें" else "Apply Concept")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Video Engine Selector (Google Flow Veo 3.1 & YouTube Studio Engine ONLY)
+                    Text(
+                        text = if (currentLanguage == AppLanguage.HINDI) "वीडियो इंजन चुनें (2 इंजन)" else "VIDEO ENGINE (GOOGLE FLOW & YOUTUBE)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ThirdPartyImageEngine.entries.forEach { engine ->
+                        com.example.data.model.VideoGenerationEngine.entries.forEach { vEngine ->
                             FilterChip(
-                                selected = uiModel.selectedEngine == engine,
+                                selected = uiModel.selectedVideoEngine == vEngine,
                                 onClick = {
                                     dismissKeyboard()
-                                    viewModel.updateVideoEngine(engine)
+                                    viewModel.updateVideoGenerationEngine(vEngine)
                                 },
                                 label = {
-                                    Text(if (currentLanguage == AppLanguage.HINDI) engine.labelHi else engine.labelEn)
+                                    Text(if (currentLanguage == AppLanguage.HINDI) vEngine.labelHi else vEngine.labelEn)
                                 },
-                                modifier = Modifier.testTag("video_engine_${engine.wireValue}")
+                                modifier = Modifier.testTag("video_gen_engine_${vEngine.wireValue.lowercase()}")
                             )
                         }
                     }
+                    Text(
+                        text = if (currentLanguage == AppLanguage.HINDI) {
+                            uiModel.selectedVideoEngine.subtitleHi
+                        } else {
+                            uiModel.selectedVideoEngine.subtitleEn
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     // Aspect Ratio Row
                     Text(
@@ -383,14 +528,18 @@ fun VideoStudioScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (currentLanguage == AppLanguage.HINDI) "वॉइसओवर नैरेशन जोड़ें" else "Include Voiceover Narration",
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "सब्जेक्ट डायलॉग वॉइस (Subject A ↔ B)"
+                                } else {
+                                    "Multi-Subject Dialogue Voices"
+                                },
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Text(
                                 text = if (currentLanguage == AppLanguage.HINDI) {
-                                    "सपोर्टेड डिवाइस पर सीन कैप्शन को ऑडियो में बदलता है"
+                                    "हर सब्जेक्ट की अलग आवाज़ और डायलॉग को वीडियो में सिंक करता है"
                                 } else {
-                                    "Synthesizes spoken narration audio into MP4 where supported"
+                                    "Synthesizes distinct character voices & dialogue per scene"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -400,6 +549,37 @@ fun VideoStudioScreen(
                             checked = uiModel.includeVoiceover,
                             onCheckedChange = { viewModel.toggleVideoVoiceover(it) },
                             modifier = Modifier.testTag("video_voiceover_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "सीन के हिसाब से बैकग्राउंड म्यूज़िक (BGM)"
+                                } else {
+                                    "Scene-Matched Background Music (BGM)"
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "जो सीन चल रहा है उसके मूड का ऑटो-म्यूज़िक डायलॉग के साथ मिक्स होता है"
+                                } else {
+                                    "Auto-composes mood-matched music ducked cleanly under dialogue"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = uiModel.includeBgm,
+                            onCheckedChange = { viewModel.toggleVideoBgm(it) },
+                            modifier = Modifier.testTag("video_bgm_switch")
                         )
                     }
 
@@ -481,6 +661,68 @@ fun VideoStudioScreen(
                 }
             }
 
+            // Automatic Google Subject Reference Search Card (identifies real people, characters & landmarks first)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiModel.googleReferenceSearchEnabled) {
+                        ElectricCyan.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("video_google_ref_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.TravelExplore,
+                        contentDescription = null,
+                        tint = if (uiModel.googleReferenceSearchEnabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                "Google रेफ़रेंस स्मार्ट सर्च (वीडियो)"
+                            } else {
+                                "Google Reference Smart Search"
+                            },
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                "वीडियो बनाने से पहले Google पर पहचान सर्च करके सटीक सीन और आउटपुट देता है"
+                            } else {
+                                "Searches Google to identify people, characters & landmarks before directing video"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = uiModel.googleReferenceSearchEnabled,
+                        onCheckedChange = { enabled ->
+                            dismissKeyboard()
+                            viewModel.toggleVideoGoogleReferenceSearch(enabled)
+                        },
+                        modifier = Modifier.testTag("video_google_ref_switch")
+                    )
+                }
+            }
+
             // Smart Internet Reference Research Panel for Video Studio
             SmartReferenceResearchPanel(
                 tagPrefix = "video",
@@ -549,21 +791,14 @@ fun VideoStudioScreen(
                                 Button(
                                     onClick = {
                                         dismissKeyboard()
-                                        val nextEngine = when (uiModel.selectedEngine) {
-                                            ThirdPartyImageEngine.AUTO_UNLIMITED -> ThirdPartyImageEngine.AI_HORDE_SDXL
-                                            ThirdPartyImageEngine.POLLINATIONS_FLUX -> ThirdPartyImageEngine.POLLINATIONS_TURBO
-                                            ThirdPartyImageEngine.POLLINATIONS_TURBO -> ThirdPartyImageEngine.AI_HORDE_SDXL
-                                            ThirdPartyImageEngine.AI_HORDE_SDXL -> ThirdPartyImageEngine.AUTO_UNLIMITED
-                                        }
-                                        viewModel.updateVideoEngine(nextEngine)
-                                        if (uiModel.storyboard != null) {
-                                            viewModel.generateAllMissingAiFrames(
-                                                onlyFailed = false,
-                                                preferredLanguage = currentLanguage
-                                            )
-                                        } else {
-                                            viewModel.autoCreateVideoReel(context, currentLanguage)
-                                        }
+                                        val nextVideoEngine =
+                                            if (uiModel.selectedVideoEngine == com.example.data.model.VideoGenerationEngine.GOOGLE_FLOW) {
+                                                com.example.data.model.VideoGenerationEngine.YOUTUBE_ENGINE
+                                            } else {
+                                                com.example.data.model.VideoGenerationEngine.GOOGLE_FLOW
+                                            }
+                                        viewModel.updateVideoGenerationEngine(nextVideoEngine)
+                                        viewModel.autoCreateVideoReel(context, currentLanguage)
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ElectricCyan,
@@ -572,7 +807,7 @@ fun VideoStudioScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
-                                        .testTag("video_switch_3p_engine_button")
+                                        .testTag("video_switch_engine_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Refresh,
@@ -581,7 +816,11 @@ fun VideoStudioScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (currentLanguage == AppLanguage.HINDI) "दूसरा 3P इंजन" else "Try Alt 3P"
+                                        text = if (uiModel.selectedVideoEngine == com.example.data.model.VideoGenerationEngine.GOOGLE_FLOW) {
+                                            if (currentLanguage == AppLanguage.HINDI) "YouTube इंजन आज़माएं" else "Try YouTube Engine"
+                                        } else {
+                                            if (currentLanguage == AppLanguage.HINDI) "Google Flow आज़माएं" else "Try Google Flow"
+                                        }
                                     )
                                 }
                                 OutlinedButton(
@@ -660,7 +899,7 @@ fun VideoStudioScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 text = storyboard.title,
                                 style = MaterialTheme.typography.titleLarge
@@ -672,11 +911,74 @@ fun VideoStudioScreen(
                             )
                         }
 
-                        Text(
-                            text = storyboard.styleSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        // Live Director Breakdown: Video Type + What's Happening + Matched BGM
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("video_director_breakdown_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MovieCreation,
+                                        contentDescription = null,
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (currentLanguage == AppLanguage.HINDI) {
+                                            "वीडियो टाइप: ${storyboard.videoCategory.ifBlank { uiModel.selectedStyle }}"
+                                        } else {
+                                            "Video Type: ${storyboard.videoCategory.ifBlank { uiModel.selectedStyle }}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
+                                if (storyboard.storySummary.isNotBlank()) {
+                                    Text(
+                                        text = if (currentLanguage == AppLanguage.HINDI) {
+                                            "वीडियो में क्या चल रहा है: ${storyboard.storySummary}"
+                                        } else {
+                                            "What's Happening: ${storyboard.storySummary}"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                if (storyboard.musicTheme.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MusicNote,
+                                            contentDescription = null,
+                                            tint = StudioViolet,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = if (currentLanguage == AppLanguage.HINDI) {
+                                                "बैकग्राउंड म्यूज़िक: ${storyboard.musicTheme}"
+                                            } else {
+                                                "Soundtrack BGM: ${storyboard.musicTheme}"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         if (storyboard.characterBible.isNotBlank()) {
                             Surface(
@@ -857,7 +1159,7 @@ fun VideoStudioScreen(
                                                 style = MaterialTheme.typography.titleSmall
                                             )
                                             Text(
-                                                text = scene.visualPrompt,
+                                                text = scene.sceneAction.ifBlank { scene.visualPrompt },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 2
@@ -879,6 +1181,74 @@ fun VideoStudioScreen(
                                                     contentDescription = "Download Shot ${index + 1} to gallery",
                                                     tint = ElectricCyan
                                                 )
+                                            }
+                                        }
+                                    }
+
+                                    // Scene BGM Mood badge
+                                    Surface(
+                                        color = StudioViolet.copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, StudioViolet.copy(alpha = 0.30f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.MusicNote,
+                                                contentDescription = null,
+                                                tint = StudioViolet,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            val moodLabel = if (currentLanguage == AppLanguage.HINDI) {
+                                                scene.bgmMood.labelHi
+                                            } else {
+                                                scene.bgmMood.labelEn
+                                            }
+                                            Text(
+                                                text = "BGM: $moodLabel${if (scene.bgmCue.isNotBlank()) " · ${scene.bgmCue}" else ""}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 2
+                                            )
+                                        }
+                                    }
+
+                                    // Subject A -> Subject B Dialogue Script Preview
+                                    if (scene.dialogueLines.isNotEmpty()) {
+                                        Surface(
+                                            color = ElectricCyan.copy(alpha = 0.08f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.28f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                scene.dialogueLines.forEach { dl ->
+                                                    Row(
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.RecordVoiceOver,
+                                                            contentDescription = null,
+                                                            tint = ElectricCyan,
+                                                            modifier = Modifier
+                                                                .padding(top = 2.dp)
+                                                                .size(14.dp)
+                                                        )
+                                                        Text(
+                                                            text = dl.formattedSubtitle(),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1007,6 +1377,33 @@ fun VideoStudioScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StudioSuccess
                                     )
+                                    uiModel.googleReferenceTitle?.takeIf { it.isNotBlank() }?.let { refTitle ->
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Surface(
+                                            color = ElectricCyan.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                                            modifier = Modifier.testTag("video_google_ref_badge")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.TravelExplore,
+                                                    contentDescription = null,
+                                                    tint = ElectricCyan,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = "Google Ref · ${refTitle.take(26)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ElectricCyan
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1150,6 +1547,46 @@ fun VideoStudioScreen(
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.action_share))
                             }
+                        }
+
+                        Button(
+                            onClick = {
+                                val title = uiModel.storyboard?.title
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: uiModel.concept.take(60).ifBlank { "Suyog AI Studio Video" }
+                                val ok = StudioMediaExporter.shareVideoToYouTubeOrChooser(
+                                    context = context,
+                                    file = mp4File,
+                                    videoTitle = title
+                                )
+                                if (!ok) {
+                                    onShowSnackbar(
+                                        if (currentLanguage == AppLanguage.HINDI) {
+                                            "YouTube अपलोड खुल नहीं सका।"
+                                        } else {
+                                            "Could not open YouTube upload."
+                                        }
+                                    )
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("video_upload_youtube_button")
+                        ) {
+                            Icon(Icons.Filled.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (currentLanguage == AppLanguage.HINDI) {
+                                    "YouTube पर शेयर / अपलोड करें"
+                                } else {
+                                    "Share / Upload to YouTube"
+                                }
+                            )
                         }
                     }
                 }

@@ -214,6 +214,31 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId) && isValidId(creationId);
       }
+
+      // User Pro Subscription & AI Credit Entitlements
+      match /entitlements/{docId} {
+        allow get: if (isOwner(userId) || isUpdateAdmin()) && docId == 'current';
+        allow list: if false;
+
+        allow create, update: if isOwner(userId) &&
+                                 docId == 'current' &&
+                                 incoming().keys().hasAll(['userId', 'isProActive', 'activePlanId', 'creditBalance', 'totalPurchasesCount', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['userId', 'isProActive', 'activePlanId', 'creditBalance', 'totalPurchasesCount', 'lastOrderId', 'updatedAt']) &&
+                                 incoming().userId == request.auth.uid &&
+                                 incoming().isProActive is bool &&
+                                 incoming().activePlanId is string &&
+                                 incoming().activePlanId.size() <= 64 &&
+                                 incoming().creditBalance is int &&
+                                 incoming().creditBalance >= 0 &&
+                                 incoming().creditBalance <= 1000000 &&
+                                 incoming().totalPurchasesCount is int &&
+                                 incoming().totalPurchasesCount >= 0 &&
+                                 incoming().totalPurchasesCount <= 100000 &&
+                                 (!('lastOrderId' in incoming()) || incoming().lastOrderId == null || (incoming().lastOrderId is string && incoming().lastOrderId.size() <= 128)) &&
+                                 isValidTimestamp(incoming().updatedAt);
+
+        allow delete: if false;
+      }
     }
 
     // --- CENTRALIZED SOFTWARE UPDATE REGISTRY (ADMIN-CONTROLLED) ---
@@ -242,7 +267,7 @@ service cloud.firestore {
     }
 
     function isValidThemePreset(t) {
-      return t is string && t in ['EMERALD_AMOLED', 'CLASSIC_CYAN', 'ROYAL_GOLD_AMOLED', 'CRIMSON_AMOLED'];
+      return t is string && t in ['FRESH_MINT_FAMILY', 'EMERALD_AMOLED', 'CLASSIC_CYAN', 'ROYAL_GOLD_AMOLED', 'CRIMSON_AMOLED'];
     }
 
     function isValidSmoothnessPreset(s) {
@@ -381,6 +406,79 @@ service cloud.firestore {
                        incoming().deviceId == existing().deviceId &&
                        incoming().firstSeenAt == existing().firstSeenAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['appVersion', 'platform', 'online', 'signedIn', 'notificationsEnabled', 'lastActiveAt']);
+
+      allow delete: if false;
+    }
+
+    // --- VERIFIED BILLING ORDERS LEDGER (STRICTLY OWNER-READABLE REVENUE DASHBOARD) ---
+    function isValidBillingOrder(data, orderId) {
+      return data.orderId is string &&
+             data.orderId == orderId &&
+             data.orderId.size() >= 6 &&
+             data.orderId.size() <= 128 &&
+             data.userId is string &&
+             data.userId == request.auth.uid &&
+             (!('buyerEmail' in data) || data.buyerEmail == null || (data.buyerEmail is string && data.buyerEmail.size() <= 200)) &&
+             data.productId is string &&
+             data.productId in ['suyog_pro_monthly', 'suyog_pro_yearly', 'suyog_credits_100', 'suyog_credits_500'] &&
+             data.planType is string &&
+             data.planType in ['SUBSCRIPTION', 'CREDIT_PACK'] &&
+             data.amountInrPaise is int &&
+             data.amountInrPaise >= 100 &&
+             data.amountInrPaise <= 10000000 &&
+             data.currency is string &&
+             data.currency == 'INR' &&
+             data.creditsGranted is int &&
+             data.creditsGranted >= 0 &&
+             data.creditsGranted <= 100000 &&
+             data.purchaseTokenHash is string &&
+             data.purchaseTokenHash.size() == 64 &&
+             data.provider is string &&
+             data.provider in ['GOOGLE_PLAY', 'RAZORPAY'] &&
+             data.status is string &&
+             data.status == 'VERIFIED' &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    match /billingOrders/{orderId} {
+      // Strictly readable & listable ONLY by the verified app owner for Revenue Dashboard
+      allow get, list: if isUpdateAdmin();
+
+      // Signed-in user can record their own Play-confirmed purchase order once (append-only)
+      allow create: if isSignedIn() &&
+                       incoming().keys().hasAll([
+                         'orderId',
+                         'userId',
+                         'productId',
+                         'planType',
+                         'amountInrPaise',
+                         'currency',
+                         'creditsGranted',
+                         'purchaseTokenHash',
+                         'provider',
+                         'status',
+                         'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'orderId',
+                         'userId',
+                         'buyerEmail',
+                         'productId',
+                         'planType',
+                         'amountInrPaise',
+                         'currency',
+                         'creditsGranted',
+                         'purchaseTokenHash',
+                         'provider',
+                         'status',
+                         'createdAt'
+                       ]) &&
+                       isValidBillingOrder(incoming(), orderId);
+
+      // Only verified owner can mark an order REFUNDED; all financial fields stay immutable
+      allow update: if isUpdateAdmin() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status']) &&
+                       incoming().status in ['VERIFIED', 'REFUNDED'];
 
       allow delete: if false;
     }

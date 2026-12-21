@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -10,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -41,22 +43,27 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.AddCircle
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.SwitchAccount
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,6 +96,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -118,6 +126,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import com.example.BuildConfig
 import com.example.R
+import com.example.ai.AIOrchestrator
+import com.example.ai.SensitiveVoiceAction
+import com.example.core.NetworkConnectivityObserver
 import com.example.data.ai.GeminiAiService
 import com.example.data.ai.ThirdPartyMediaAiService
 import com.example.data.local.GuestQuotaManager
@@ -127,26 +138,26 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSmoothnessMode
+import com.example.data.model.AppTheme
 import com.example.data.model.AppThemePreset
 import com.example.data.model.AspectRatioOption
+import com.example.data.model.CreateToolMode
 import com.example.data.model.CreationType
 import com.example.data.model.StudioTab
 import com.example.data.repository.OwnerAppAnalytics
 import com.example.data.repository.StudioFirestoreRepository
 import com.example.data.repository.StudioRepository
-import com.example.media.StudioMediaExporter
 import com.example.ui.components.AdminUpdateConsoleSheet
-import com.example.ui.components.OwnerLiveAnalyticsCard
+import com.example.ui.components.GuestLimitReachedDialog
 import com.example.ui.components.SoftwareUpdateNotificationDialog
 import com.example.ui.components.SoftwareUpdateSheet
 import com.example.ui.components.StudioHistoryDrawerContent
 import com.example.ui.components.SuyogHorizontalBrandLogo
-import com.example.ui.components.SuyogSymbolIcon
 import com.example.ui.i18n.LocalStudioStrings
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.IsLightStudioTheme
 import com.example.ui.theme.KineticMagenta
 import com.example.ui.theme.StudioSuccess
-import com.example.ui.theme.StudioViolet
 import com.example.ui.viewmodel.ChatStreamUiState
 import com.example.ui.viewmodel.DataUiState
 import com.example.ui.viewmodel.ImageGenUiState
@@ -155,6 +166,7 @@ import com.example.ui.viewmodel.StudioSessionViewModel
 import com.example.ui.viewmodel.VideoPipelineUiState
 import com.example.update.PublishReleaseRequest
 import com.example.update.SoftwareUpdateUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -168,7 +180,8 @@ fun StudioShell(
     accountDisplayName: String,
     accountEmail: String,
     currentLanguage: AppLanguage,
-    activeThemePreset: AppThemePreset = AppThemePreset.EMERALD_AMOLED,
+    selectedAppTheme: AppTheme = AppTheme.LIGHT,
+    activeThemePreset: AppThemePreset = AppThemePreset.BRIGHT_SKY_FAMILY,
     smoothnessMode: AppSmoothnessMode = AppSmoothnessMode.ULTRA_SMOOTH,
     hapticsEnabled: Boolean = true,
     autoCheckUpdates: Boolean = true,
@@ -181,12 +194,19 @@ fun StudioShell(
     dismissedOptionalVersion: String? = null,
     isOwnerAdmin: Boolean = false,
     ownerAnalytics: OwnerAppAnalytics? = null,
+    ownerRevenueSummary: com.example.data.repository.OwnerRevenueSummary? = null,
+    playBillingState: com.example.billing.PlayBillingUiState = com.example.billing.PlayBillingUiState(),
+    userEntitlement: com.example.data.repository.UserEntitlement = com.example.data.repository.UserEntitlement(),
+    onLaunchPlanPurchase: (productId: String, onFeedback: (String) -> Unit) -> Unit = { _, _ -> },
+    onRestorePurchases: (onFeedback: (String) -> Unit) -> Unit = {},
+    onConsumeBillingStatusMessage: () -> Unit = {},
     isAdminUpdateBusy: Boolean = false,
     justUpdatedMessage: String? = null,
     onConsumeJustUpdatedMessage: () -> Unit = {},
     pendingMigrationBanner: String? = null,
     onConsumeMigrationBanner: () -> Unit = {},
     onLanguageChange: (AppLanguage) -> Unit,
+    onAppThemeChange: (AppTheme) -> Unit = {},
     onThemePresetChange: (AppThemePreset) -> Unit = {},
     onRequestEnableNotifications: () -> Unit = {},
     onSmoothnessModeChange: (AppSmoothnessMode) -> Unit = {},
@@ -231,6 +251,16 @@ fun StudioShell(
     }
     val aiService = remember { GeminiAiService() }
     val thirdPartyMediaAi = remember { ThirdPartyMediaAiService() }
+    val aiOrchestrator = remember(context, aiService, thirdPartyMediaAi) {
+        AIOrchestrator.createDefault(
+            context = context,
+            geminiAiService = aiService,
+            thirdPartyMediaAi = thirdPartyMediaAi
+        )
+    }
+    DisposableEffect(aiOrchestrator) {
+        onDispose { aiOrchestrator.shutdown() }
+    }
     val vmKeySuffix = if (isGuestMode) "guest" else currentUserId
 
     val sessionViewModel: StudioSessionViewModel = viewModel(
@@ -241,7 +271,8 @@ fun StudioShell(
             aiService = aiService,
             workspaceStore = workspacePrefs,
             isGuestMode = isGuestMode,
-            guestQuotaManager = guestQuotaManager
+            guestQuotaManager = guestQuotaManager,
+            aiOrchestrator = aiOrchestrator
         )
     )
     val mediaViewModel: MediaStudioViewModel = viewModel(
@@ -249,9 +280,11 @@ fun StudioShell(
         factory = MediaStudioViewModel.provideFactory(
             repository = repository,
             thirdPartyMediaAi = thirdPartyMediaAi,
+            geminiAiService = aiService,
             workspaceStore = workspacePrefs,
             isGuestMode = isGuestMode,
-            guestQuotaManager = guestQuotaManager
+            guestQuotaManager = guestQuotaManager,
+            aiOrchestrator = aiOrchestrator
         )
     )
 
@@ -259,6 +292,9 @@ fun StudioShell(
     var selectedTab by remember {
         mutableStateOf(workspacePrefs.getLastTab())
     }
+    var selectedCreateTool by remember { mutableStateOf(CreateToolMode.IMAGE) }
+    var voiceInitialScript by remember { mutableStateOf("") }
+
     val navigateToTab: (StudioTab) -> Unit = { tab ->
         dismissKeyboard()
         if (selectedTab != tab) {
@@ -268,10 +304,30 @@ fun StudioShell(
         }
     }
 
-    var showProfileSettingsSheet by remember { mutableStateOf(false) }
+    val openCreateTool: (CreateToolMode, String?) -> Unit = { tool, prefillPrompt ->
+        dismissKeyboard()
+        triggerSubtleHaptic()
+        selectedCreateTool = tool
+        if (!prefillPrompt.isNullOrBlank()) {
+            when (tool) {
+                CreateToolMode.IMAGE -> mediaViewModel.updateImagePrompt(prefillPrompt)
+                CreateToolMode.VIDEO -> mediaViewModel.updateVideoConcept(prefillPrompt)
+                CreateToolMode.CHAT -> sessionViewModel.updateChatDraft(prefillPrompt)
+                CreateToolMode.VOICE -> voiceInitialScript = prefillPrompt
+                CreateToolMode.PHOTO_EDITOR -> Unit
+            }
+        }
+        if (selectedTab != StudioTab.CREATE) {
+            selectedTab = StudioTab.CREATE
+            workspacePrefs.saveLastTab(StudioTab.CREATE)
+        }
+    }
+
     var showSoftwareUpdateSheet by remember { mutableStateOf(false) }
     var showAdminUpdateConsole by remember { mutableStateOf(false) }
+    var showProPlansStore by remember { mutableStateOf(false) }
     var showSignOutConfirmDialog by remember { mutableStateOf(false) }
+    var showVoiceAssistant by remember { mutableStateOf(false) }
 
     LaunchedEffect(openSoftwareUpdateTrigger) {
         if (openSoftwareUpdateTrigger) {
@@ -290,16 +346,27 @@ fun StudioShell(
     }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
-    BackHandler(enabled = drawerState.isOpen || selectedTab != StudioTab.CHAT) {
+    BackHandler(enabled = drawerState.isOpen || selectedTab != StudioTab.HOME) {
         if (drawerState.isOpen) {
             scope.launch { drawerState.close() }
         } else {
-            navigateToTab(StudioTab.CHAT)
+            navigateToTab(StudioTab.HOME)
         }
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(playBillingState.statusMessage) {
+        val msg = playBillingState.statusMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            onConsumeBillingStatusMessage()
+        }
+    }
     val guestQuotaStatus by guestQuotaManager.quotaState.collectAsStateWithLifecycle()
+    val sessionGuestLimitFeature by sessionViewModel.guestLimitPromptFeature.collectAsStateWithLifecycle()
+    val mediaGuestLimitFeature by mediaViewModel.guestLimitPromptFeature.collectAsStateWithLifecycle()
+    val triggeredGuestLimitFeature = sessionGuestLimitFeature ?: mediaGuestLimitFeature
+    var autoLaunchedGoogleForLimit by remember(isGuestMode) { mutableStateOf(false) }
     val sessionStatus by sessionViewModel.statusMessage.collectAsStateWithLifecycle()
     val mediaFeedback by mediaViewModel.feedbackMessage.collectAsStateWithLifecycle()
     val userProfileState by sessionViewModel.userProfileState.collectAsStateWithLifecycle()
@@ -350,6 +417,26 @@ fun StudioShell(
                 }
             }
         )
+    }
+
+    // As soon as Guest Mode completes all 3 free uses (or user tries a 4th action), directly launch Google Sign-In
+    LaunchedEffect(
+        isGuestMode,
+        guestQuotaStatus.isLimitReached,
+        isBusyWithImportantTask,
+        triggeredGuestLimitFeature
+    ) {
+        if (isGuestMode && guestQuotaStatus.isLimitReached && !isBusyWithImportantTask) {
+            if (!autoLaunchedGoogleForLimit || triggeredGuestLimitFeature != null) {
+                autoLaunchedGoogleForLimit = true
+                if (triggeredGuestLimitFeature == null) {
+                    delay(900L)
+                }
+                if (!isUpgradingGuest) {
+                    triggerGuestGoogleSignIn()
+                }
+            }
+        }
     }
 
     LaunchedEffect(pendingMigrationBanner) {
@@ -422,18 +509,18 @@ fun StudioShell(
                 },
                 onNewChat = {
                     sessionViewModel.startNewSession()
-                    navigateToTab(StudioTab.CHAT)
+                    openCreateTool(CreateToolMode.CHAT, null)
                     scope.launch { drawerState.close() }
                 },
                 onSelectSession = { session ->
                     sessionViewModel.selectSession(session)
-                    navigateToTab(StudioTab.CHAT)
+                    openCreateTool(CreateToolMode.CHAT, null)
                     scope.launch { drawerState.close() }
                 },
                 onDeleteSession = { id -> sessionViewModel.deleteSession(id) },
                 onSelectCreation = { creation ->
                     sessionViewModel.openVaultCreation(creation.id)
-                    navigateToTab(StudioTab.VAULT)
+                    navigateToTab(StudioTab.LIBRARY)
                     scope.launch { drawerState.close() }
                 },
                 onDownloadCreation = { creation ->
@@ -450,7 +537,7 @@ fun StudioShell(
                 accountEmail = accountEmail,
                 onOpenProfileSettings = {
                     scope.launch { drawerState.close() }
-                    showProfileSettingsSheet = true
+                    navigateToTab(StudioTab.PROFILE)
                 },
                 onSignOut = {
                     scope.launch { drawerState.close() }
@@ -474,107 +561,144 @@ fun StudioShell(
                 containerColor = MaterialTheme.colorScheme.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
-                    TopAppBar(
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            titleContentColor = MaterialTheme.colorScheme.onBackground
-                        ),
-                        navigationIcon = {
-                            IconButton(
-                                onClick = { scope.launch { drawerState.open() } },
-                                modifier = Modifier.testTag("open_history_drawer_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Menu,
-                                    contentDescription = "Open generation history sidebar",
-                                    tint = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                        },
-                        title = {
-                            SuyogHorizontalBrandLogo(
-                                subtitle = if (isGuestMode) {
-                                    if (isHindi) "अनलिमिटेड · लोकल" else "UNLIMITED · LOCAL"
-                                } else {
-                                    strings.liveCloudBadge
-                                },
-                                subtitleColor = if (isGuestMode) ElectricCyan else StudioSuccess
-                            )
-                        },
-                        actions = {
-                            if (isGuestMode) {
-                                Surface(
-                                    color = StudioViolet.copy(alpha = 0.22f),
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable(enabled = !isUpgradingGuest) {
-                                            triggerGuestGoogleSignIn()
-                                        }
-                                        .testTag("topbar_guest_google_signin_chip")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shadowElevation = if (IsLightStudioTheme) 2.dp else 0.dp
+                    ) {
+                        Column {
+                            TopAppBar(
+                                colors = TopAppBarDefaults.topAppBarColors(
+                                    containerColor = Color.Transparent,
+                                    titleContentColor = MaterialTheme.colorScheme.onBackground
+                                ),
+                                navigationIcon = {
+                                    IconButton(
+                                        onClick = { scope.launch { drawerState.open() } },
+                                        modifier = Modifier.testTag("open_history_drawer_button")
                                     ) {
-                                        if (isUpgradingGuest) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = ElectricCyan
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.CloudSync,
-                                                contentDescription = null,
-                                                tint = ElectricCyan,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isHindi) "लॉगिन" else "Sign In",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ElectricCyan
+                                        Icon(
+                                            imageVector = Icons.Filled.Menu,
+                                            contentDescription = "Open generation history sidebar",
+                                            tint = MaterialTheme.colorScheme.onBackground
                                         )
                                     }
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    triggerSubtleHaptic()
-                                    showProfileSettingsSheet = true
                                 },
-                                modifier = Modifier.testTag("open_profile_settings_button")
-                            ) {
-                                Box(contentAlignment = Alignment.TopEnd) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AccountCircle,
-                                        contentDescription = strings.settingsTitle,
-                                        tint = ElectricCyan
+                                title = {
+                                    SuyogHorizontalBrandLogo(
+                                        subtitle = if (isGuestMode) {
+                                            if (isHindi) {
+                                                "गेस्ट · ${guestQuotaStatus.remainingUses}/${guestQuotaStatus.maxTotalUses} बार बाकी"
+                                            } else {
+                                                "GUEST · ${guestQuotaStatus.remainingUses}/${guestQuotaStatus.maxTotalUses} LEFT"
+                                            }
+                                        } else {
+                                            strings.liveCloudBadge
+                                        },
+                                        subtitleColor = if (isGuestMode) {
+                                            if (guestQuotaStatus.isLimitReached) KineticMagenta else ElectricCyan
+                                        } else {
+                                            StudioSuccess
+                                        }
                                     )
-                                    if (softwareUpdateState.hasActionableUpdate) {
+                                },
+                                actions = {
+                                    if (isGuestMode) {
                                         Surface(
-                                            color = KineticMagenta,
-                                            shape = CircleShape,
-                                            modifier = Modifier.size(9.dp)
-                                        ) {}
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(999.dp),
+                                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(enabled = !isUpgradingGuest) {
+                                                    triggerGuestGoogleSignIn()
+                                                }
+                                                .testTag("topbar_guest_google_signin_chip")
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            ) {
+                                                if (isUpgradingGuest) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.CloudSync,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (isHindi) "लॉगिन" else "Sign In",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            dismissKeyboard()
+                                            triggerSubtleHaptic()
+                                            showVoiceAssistant = true
+                                        },
+                                        modifier = Modifier.testTag("open_voice_assistant_top_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Mic,
+                                            contentDescription = "Open AI Studio Voice Assistant",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            navigateToTab(StudioTab.PROFILE)
+                                        },
+                                        modifier = Modifier.testTag("open_profile_settings_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.TopEnd) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AccountCircle,
+                                                contentDescription = strings.settingsTitle,
+                                                tint = ElectricCyan
+                                            )
+                                            if (softwareUpdateState.hasActionableUpdate) {
+                                                Surface(
+                                                    color = KineticMagenta,
+                                                    shape = CircleShape,
+                                                    modifier = Modifier.size(9.dp)
+                                                ) {}
+                                            }
+                                        }
                                     }
                                 }
-                            }
+                            )
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                            )
                         }
-                    )
+                    }
                 },
                 bottomBar = {
                     if (!useNavRail && !isKeyboardVisible) {
-                        Column {
-                            HorizontalDivider(
-                                thickness = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                            shadowElevation = if (IsLightStudioTheme) 8.dp else 0.dp,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                             )
+                        ) {
                             NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp
                             ) {
                                 StudioTab.entries.forEach { tab ->
                                     val selected = selectedTab == tab
@@ -585,7 +709,14 @@ fun StudioShell(
                                         icon = {
                                             StudioTabIcon(tab = tab, selected = selected, contentDescription = tabLabel)
                                         },
-                                        label = { Text(tabLabel, style = MaterialTheme.typography.labelMedium) },
+                                        label = {
+                                            Text(
+                                                text = tabLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = MaterialTheme.colorScheme.primary,
                                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -637,6 +768,53 @@ fun StudioShell(
                     }
 
                     Column(modifier = Modifier.weight(1f)) {
+                        // Live non-blocking Offline Banner when internet is unavailable
+                        val isDeviceOnline by remember(context) {
+                            NetworkConnectivityObserver.observeIsOnline(context)
+                        }.collectAsStateWithLifecycle(
+                            initialValue = NetworkConnectivityObserver.isCurrentlyOnline(context)
+                        )
+                        AnimatedVisibility(
+                            visible = !isDeviceOnline,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    .testTag("offline_status_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CloudOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = if (isHindi) {
+                                            "आप ऑफ़लाइन हैं — AI जनरेशन और क्लाउड सिंक के लिए इंटरनेट कनेक्ट करें"
+                                        } else {
+                                            "You are offline — reconnect to use AI Chat, Image, Video & Cloud Sync"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
                         // Phone-style live Software Update notification banner when an update is ready
                         AnimatedVisibility(
                             visible = softwareUpdateState.hasActionableUpdate,
@@ -704,6 +882,66 @@ fun StudioShell(
                             }
                         }
 
+                        // MODULE 3: Non-blocking Background Video Status Pill (lets users keep chatting while video renders!)
+                        val bgVideoState = videoStudioState.pipelineState
+                        val isViewingVideoTool = selectedTab == StudioTab.CREATE && selectedCreateTool == CreateToolMode.VIDEO
+                        val showBgVideoBanner = !isViewingVideoTool && (
+                            bgVideoState is VideoPipelineUiState.DirectingStoryboard ||
+                                bgVideoState is VideoPipelineUiState.GeneratingFrames ||
+                                bgVideoState is VideoPipelineUiState.RenderingMp4
+                            )
+                        if (showBgVideoBanner) {
+                            Surface(
+                                color = ElectricCyan.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { openCreateTool(CreateToolMode.VIDEO, null) }
+                                    .testTag("background_video_job_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Movie,
+                                        contentDescription = null,
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    val bgVideoLabel = when (bgVideoState) {
+                                        is VideoPipelineUiState.DirectingStoryboard ->
+                                            "Video running in background: directing storyboard…"
+                                        is VideoPipelineUiState.GeneratingFrames ->
+                                            "Video running in background: scene ${bgVideoState.currentScene}/${bgVideoState.totalScenes}…"
+                                        is VideoPipelineUiState.RenderingMp4 ->
+                                            "Rendering MP4 in background: ${(bgVideoState.progress * 100).toInt()}%…"
+                                        VideoPipelineUiState.Idle,
+                                        is VideoPipelineUiState.Rendered,
+                                        is VideoPipelineUiState.Error ->
+                                            "Video rendering in background…"
+                                    }
+                                    Text(
+                                        text = bgVideoLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = if (isHindi) "देखें" else "View",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = ElectricCyan
+                                    )
+                                }
+                            }
+                        }
+
                         AnimatedContent(
                             targetState = selectedTab,
                             transitionSpec = {
@@ -711,21 +949,23 @@ fun StudioShell(
                                 when (smoothnessMode) {
                                     AppSmoothnessMode.ULTRA_SMOOTH -> {
                                         val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
-                                            dampingRatio = 0.90f,
-                                            stiffness = Spring.StiffnessMediumLow
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = 620f
                                         )
-                                        val fadeSpec = tween<Float>(220, easing = FastOutSlowInEasing)
-                                        (slideInHorizontally(slideSpec) { w -> if (movingForward) w / 10 else -w / 10 } +
+                                        val fadeSpec = tween<Float>(130, easing = FastOutSlowInEasing)
+                                        ((slideInHorizontally(slideSpec) { w -> if (movingForward) w / 18 else -w / 18 } +
+                                            scaleIn(initialScale = 0.992f, animationSpec = tween(130, easing = FastOutSlowInEasing)) +
                                             fadeIn(fadeSpec))
                                             .togetherWith(
-                                                slideOutHorizontally(slideSpec) { w -> if (movingForward) -w / 14 else w / 14 } +
-                                                    fadeOut(tween(150, easing = FastOutSlowInEasing))
-                                            )
+                                                slideOutHorizontally(slideSpec) { w -> if (movingForward) -w / 24 else w / 24 } +
+                                                    fadeOut(tween(95, easing = FastOutSlowInEasing))
+                                            )).using(SizeTransform(clip = false))
                                     }
 
                                     AppSmoothnessMode.BALANCED -> {
-                                        fadeIn(tween(150, easing = FastOutSlowInEasing))
-                                            .togetherWith(fadeOut(tween(110, easing = FastOutSlowInEasing)))
+                                        (fadeIn(tween(140, easing = FastOutSlowInEasing))
+                                            .togetherWith(fadeOut(tween(100, easing = FastOutSlowInEasing))))
+                                            .using(SizeTransform(clip = false))
                                     }
 
                                     AppSmoothnessMode.REDUCED_MOTION -> {
@@ -737,57 +977,249 @@ fun StudioShell(
                             modifier = Modifier.weight(1f)
                         ) { activeTab ->
                             when (activeTab) {
-                                StudioTab.CHAT -> ChatStudioScreen(
-                                    viewModel = sessionViewModel,
+                                StudioTab.HOME -> FamilyHomeScreen(
+                                    displayName = userProfile?.displayName ?: accountDisplayName,
                                     currentLanguage = currentLanguage,
-                                    onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
-                                    onSendPromptToImage = { prompt ->
-                                        mediaViewModel.updateImagePrompt(prompt)
-                                        navigateToTab(StudioTab.IMAGE)
+                                    creations = creations,
+                                    onOpenTool = { tool, prompt -> openCreateTool(tool, prompt) },
+                                    onOpenExplore = { navigateToTab(StudioTab.EXPLORE) },
+                                    onOpenLibrary = { navigateToTab(StudioTab.LIBRARY) },
+                                    onOpenCreation = { creation ->
+                                        sessionViewModel.openVaultCreation(creation.id)
+                                        navigateToTab(StudioTab.LIBRARY)
                                     },
-                                    onSendPromptToVideo = { prompt ->
-                                        mediaViewModel.updateVideoConcept(prompt)
-                                        navigateToTab(StudioTab.VIDEO)
-                                    },
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    onOpenVoiceAssistant = {
+                                        dismissKeyboard()
+                                        triggerSubtleHaptic()
+                                        showVoiceAssistant = true
                                     }
                                 )
 
-                                StudioTab.IMAGE -> ImageStudioScreen(
-                                    viewModel = mediaViewModel,
+                                StudioTab.EXPLORE -> ExploreTemplatesScreen(
                                     currentLanguage = currentLanguage,
-                                    autoConfirmGeneration = autoConfirmGeneration,
-                                    onSetAutoConfirmGeneration = updateAutoConfirm,
-                                    onNavigateToVideo = { navigateToTab(StudioTab.VIDEO) },
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
-                                    }
+                                    onTryTemplate = { tool, prompt -> openCreateTool(tool, prompt) }
                                 )
 
-                                StudioTab.VIDEO -> VideoStudioScreen(
-                                    viewModel = mediaViewModel,
-                                    currentLanguage = currentLanguage,
-                                    autoConfirmGeneration = autoConfirmGeneration,
-                                    onSetAutoConfirmGeneration = updateAutoConfirm,
-                                    onShowSnackbar = { msg ->
-                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                StudioTab.CREATE -> Column(modifier = Modifier.fillMaxSize()) {
+                                    // Simple, friendly 5-tool pill switcher for Image, Video, Chat, Voice & Photo Editor
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CreateToolMode.entries.forEach { tool ->
+                                                val toolIcon = when (tool) {
+                                                    CreateToolMode.IMAGE -> Icons.Filled.Image
+                                                    CreateToolMode.VIDEO -> Icons.Filled.Movie
+                                                    CreateToolMode.CHAT -> Icons.Filled.ChatBubble
+                                                    CreateToolMode.VOICE -> Icons.Filled.RecordVoiceOver
+                                                    CreateToolMode.PHOTO_EDITOR -> Icons.Filled.AutoFixHigh
+                                                }
+                                                FilterChip(
+                                                    selected = selectedCreateTool == tool,
+                                                    onClick = {
+                                                        dismissKeyboard()
+                                                        triggerSubtleHaptic()
+                                                        selectedCreateTool = tool
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = toolIcon,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    },
+                                                    label = { Text(if (isHindi) tool.labelHi else tool.labelEn) },
+                                                    shape = RoundedCornerShape(18.dp),
+                                                    modifier = Modifier.testTag("create_tool_pill_${tool.wireValue}")
+                                                )
+                                            }
+                                        }
                                     }
-                                )
 
-                                StudioTab.VAULT -> VaultScreen(
+                                    AnimatedContent(
+                                        targetState = selectedCreateTool,
+                                        transitionSpec = {
+                                            val forward = targetState.ordinal >= initialState.ordinal
+                                            when (smoothnessMode) {
+                                                AppSmoothnessMode.ULTRA_SMOOTH -> {
+                                                    val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = 680f
+                                                    )
+                                                    ((slideInHorizontally(slideSpec) { w -> if (forward) w / 22 else -w / 22 } +
+                                                        fadeIn(tween(120, easing = FastOutSlowInEasing)))
+                                                        .togetherWith(
+                                                            slideOutHorizontally(slideSpec) { w -> if (forward) -w / 28 else w / 28 } +
+                                                                fadeOut(tween(85, easing = FastOutSlowInEasing))
+                                                        )).using(SizeTransform(clip = false))
+                                                }
+
+                                                AppSmoothnessMode.BALANCED -> {
+                                                    fadeIn(tween(120, easing = FastOutSlowInEasing))
+                                                        .togetherWith(fadeOut(tween(90, easing = FastOutSlowInEasing)))
+                                                }
+
+                                                AppSmoothnessMode.REDUCED_MOTION -> {
+                                                    fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+                                                }
+                                            }
+                                        },
+                                        label = "create_tool_smooth_transition",
+                                        modifier = Modifier.weight(1f)
+                                    ) { activeTool ->
+                                        when (activeTool) {
+                                            CreateToolMode.IMAGE -> ImageStudioScreen(
+                                                viewModel = mediaViewModel,
+                                                currentLanguage = currentLanguage,
+                                                autoConfirmGeneration = autoConfirmGeneration,
+                                                onSetAutoConfirmGeneration = updateAutoConfirm,
+                                                onNavigateToVideo = { openCreateTool(CreateToolMode.VIDEO, null) },
+                                                onShowSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                }
+                                            )
+
+                                            CreateToolMode.VIDEO -> VideoStudioScreen(
+                                                viewModel = mediaViewModel,
+                                                currentLanguage = currentLanguage,
+                                                autoConfirmGeneration = autoConfirmGeneration,
+                                                onSetAutoConfirmGeneration = updateAutoConfirm,
+                                                onShowSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                }
+                                            )
+
+                                            CreateToolMode.CHAT -> ChatStudioScreen(
+                                                viewModel = sessionViewModel,
+                                                currentLanguage = currentLanguage,
+                                                onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                                                onSendPromptToImage = { prompt ->
+                                                    openCreateTool(CreateToolMode.IMAGE, prompt)
+                                                },
+                                                onSendPromptToVideo = { prompt ->
+                                                    openCreateTool(CreateToolMode.VIDEO, prompt)
+                                                },
+                                                onSendStructuredImage = { suggestion ->
+                                                    mediaViewModel.applyStructuredChatImageSuggestion(
+                                                        enhancedPrompt = suggestion.enhancedPrompt,
+                                                        negativePrompt = suggestion.negativePrompt,
+                                                        stylePreset = suggestion.stylePreset
+                                                    )
+                                                    openCreateTool(CreateToolMode.IMAGE, null)
+                                                },
+                                                onSendStructuredVideo = { suggestion ->
+                                                    mediaViewModel.applyStructuredChatVideoSuggestion(
+                                                        enhancedPrompt = suggestion.enhancedPrompt,
+                                                        negativePrompt = suggestion.negativePrompt,
+                                                        stylePreset = suggestion.stylePreset
+                                                    )
+                                                    openCreateTool(CreateToolMode.VIDEO, null)
+                                                },
+                                                onShowSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                }
+                                            )
+
+                                            CreateToolMode.VOICE -> VoiceStudioScreen(
+                                                initialScript = voiceInitialScript,
+                                                currentLanguage = currentLanguage,
+                                                aiService = aiService,
+                                                aiOrchestrator = aiOrchestrator,
+                                                isGuestMode = isGuestMode,
+                                                guestQuotaManager = guestQuotaManager,
+                                                onGuestLimitReached = { triggerGuestGoogleSignIn() },
+                                                onShowSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                }
+                                            )
+
+                                            CreateToolMode.PHOTO_EDITOR -> PhotoEditorStudioScreen(
+                                                currentLanguage = currentLanguage,
+                                                aiService = aiService,
+                                                isGuestMode = isGuestMode,
+                                                guestQuotaManager = guestQuotaManager,
+                                                onGuestLimitReached = { triggerGuestGoogleSignIn() },
+                                                onShowSnackbar = { msg ->
+                                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                StudioTab.LIBRARY -> VaultScreen(
                                     sessionViewModel = sessionViewModel,
                                     mediaViewModel = mediaViewModel,
                                     isGuestMode = isGuestMode,
                                     onUpgradeToGoogle = { triggerGuestGoogleSignIn() },
                                     onEditInImage = { prompt, localPath ->
                                         mediaViewModel.loadCreationForEditingInPhotoStudio(prompt, localPath)
-                                        navigateToTab(StudioTab.IMAGE)
+                                        openCreateTool(CreateToolMode.IMAGE, null)
                                     },
                                     onReuseInVideo = { prompt ->
-                                        mediaViewModel.updateVideoConcept(prompt)
-                                        navigateToTab(StudioTab.VIDEO)
+                                        openCreateTool(CreateToolMode.VIDEO, prompt)
                                     },
+                                    onShowSnackbar = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                )
+
+                                StudioTab.PROFILE -> FamilyProfileScreen(
+                                    displayName = userProfile?.displayName ?: accountDisplayName,
+                                    accountEmail = accountEmail,
+                                    isGuestMode = isGuestMode,
+                                    isUpgradingGuest = isUpgradingGuest,
+                                    guestQuotaStatus = guestQuotaStatus,
+                                    currentLanguage = currentLanguage,
+                                    selectedAppTheme = selectedAppTheme,
+                                    activeThemePreset = activeThemePreset,
+                                    preferredAspect = preferredAspect,
+                                    autoSetupCompleted = autoSetupCompleted,
+                                    autoConfirmGeneration = autoConfirmGeneration,
+                                    smoothnessMode = smoothnessMode,
+                                    hapticsEnabled = hapticsEnabled,
+                                    notificationsEnabled = notificationsEnabled,
+                                    softwareUpdateState = softwareUpdateState,
+                                    installedVersionName = installedVersionName,
+                                    isOwnerAdmin = isOwnerAdmin,
+                                    ownerAnalytics = ownerAnalytics,
+                                    ownerRevenueSummary = ownerRevenueSummary,
+                                    userEntitlement = userEntitlement,
+                                    onOpenProPlansStore = { showProPlansStore = true },
+                                    onLanguageChange = onLanguageChange,
+                                    onAppThemeChange = onAppThemeChange,
+                                    onThemePresetChange = onThemePresetChange,
+                                    onPreferredAspectChange = { option ->
+                                        sessionViewModel.updatePreferredAspectRatio(option)
+                                        mediaViewModel.updateImageAspectRatio(option)
+                                        mediaViewModel.updateVideoAspectRatio(option)
+                                    },
+                                    onAutoConfirmChange = updateAutoConfirm,
+                                    onSmoothnessModeChange = onSmoothnessModeChange,
+                                    onHapticsEnabledChange = onHapticsEnabledChange,
+                                    onRequestEnableNotifications = onRequestEnableNotifications,
+                                    onOpenSoftwareUpdate = {
+                                        showSoftwareUpdateSheet = true
+                                        if (softwareUpdateState is SoftwareUpdateUiState.Idle) {
+                                            onCheckForUpdates()
+                                        }
+                                    },
+                                    onOpenAdminUpdateConsole = { showAdminUpdateConsole = true },
+                                    onTriggerGuestGoogleSignIn = { triggerGuestGoogleSignIn() },
+                                    onSwitchAccount = {
+                                        onSwitchAccount { errMsg ->
+                                            scope.launch { snackbarHostState.showSnackbar(errMsg) }
+                                        }
+                                    },
+                                    onRequestSignOut = { showSignOutConfirmDialog = true },
                                     onShowSnackbar = { msg ->
                                         scope.launch { snackbarHostState.showSnackbar(msg) }
                                     }
@@ -796,757 +1228,6 @@ fun StudioShell(
                         }
                     }
                 }
-            }
-        }
-    }
-
-    if (showProfileSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showProfileSettingsSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = strings.settingsTitle,
-                    style = MaterialTheme.typography.headlineSmall
-                )
-
-                // Creator Google Account Card
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.AccountCircle,
-                            contentDescription = null,
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = userProfile?.displayName ?: accountDisplayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (accountEmail.isNotBlank()) {
-                                Text(
-                                    text = accountEmail,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = if (isGuestMode) {
-                                    if (isHindi) {
-                                        "गेस्ट मोड · Google साइन-इन करते ही पूरी हिस्ट्री सिंक हो जाएगी"
-                                    } else {
-                                        "Guest Mode · All history auto-syncs when you sign in with Google"
-                                    }
-                                } else {
-                                    if (isHindi) {
-                                        "Google खाता · इस डिवाइस पर ऑटो-लॉगिन सेव है"
-                                    } else {
-                                        "Google Account · Auto-login saved on device"
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isGuestMode) ElectricCyan else StudioSuccess
-                            )
-                        }
-                    }
-                }
-
-                if (isGuestMode) {
-                    Surface(
-                        color = ElectricCyan.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (isHindi) {
-                                "अनलिमिटेड AI चैट, फ़ोटो और वीडियो सक्रिय हैं · कोई सीमा नहीं"
-                            } else {
-                                "Unlimited AI Chat, Photo & Video active · No usage limits"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ElectricCyan,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                        )
-                    }
-                }
-
-                // Language Switcher (English / हिन्दी)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = strings.languageSectionTitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppLanguage.entries.forEach { lang ->
-                            FilterChip(
-                                selected = currentLanguage == lang,
-                                onClick = { onLanguageChange(lang) },
-                                label = { Text(lang.nativeLabel) },
-                                modifier = Modifier.testTag("settings_lang_${lang.wireValue}")
-                            )
-                        }
-                    }
-                }
-
-                // Cloud-Synced Preferred Aspect Ratio
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = strings.defaultAspectRatioTitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AspectRatioOption.entries.forEach { option ->
-                            FilterChip(
-                                selected = preferredAspect == option,
-                                onClick = {
-                                    sessionViewModel.updatePreferredAspectRatio(option)
-                                    mediaViewModel.updateImageAspectRatio(option)
-                                    mediaViewModel.updateVideoAspectRatio(option)
-                                },
-                                label = { Text(option.label) }
-                            )
-                        }
-                    }
-                }
-
-                // Auto-Setup Status & Auto-Confirm Toggle
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, StudioSuccess.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = null,
-                                tint = StudioSuccess,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (autoSetupCompleted) {
-                                    if (currentLanguage == AppLanguage.HINDI) "ऑटो-सेटअप तैयार" else "Auto-Setup Active"
-                                } else {
-                                    if (currentLanguage == AppLanguage.HINDI) "सिंक हो रहा है…" else "Syncing workspace…"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = StudioSuccess
-                            )
-                        }
-                        Text(
-                            text = if (currentLanguage == AppLanguage.HINDI) {
-                                "✓ Google खाता और क्लाउड सिंक अपने आप तैयार\n✓ AI चैट, फ़ोटो और वीडियो स्टूडियो रेडी\n✓ गैलरी में सीधा डाउनलोड सपोर्ट"
-                            } else {
-                                "✓ Automatic Google sign-in & private cloud sync\n✓ AI Chat, Photo & Video studios ready\n✓ Direct one-tap Gallery downloads enabled"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (currentLanguage == AppLanguage.HINDI) {
-                                    "फ़ोटो/फ़्रेम जनरेशन ऑटो-कन्फ़र्म करें"
-                                } else {
-                                    "Auto-confirm AI photo/frame runs"
-                                },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Switch(
-                                checked = autoConfirmGeneration,
-                                onCheckedChange = updateAutoConfirm
-                            )
-                        }
-                    }
-                }
-
-                // Display Smoothness & Motion Controls
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.40f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Speed,
-                                contentDescription = null,
-                                tint = ElectricCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (isHindi) "स्मूथनेस और एनिमेशन (120Hz)" else "Smoothness & Motion (120Hz)",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = ElectricCyan
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppSmoothnessMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = smoothnessMode == mode,
-                                    onClick = {
-                                        triggerSubtleHaptic()
-                                        onSmoothnessModeChange(mode)
-                                    },
-                                    label = {
-                                        Text(if (isHindi) mode.labelHi else mode.labelEn)
-                                    },
-                                    modifier = Modifier.testTag("settings_smoothness_${mode.wireValue}")
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = if (isHindi) {
-                                    "टच वाइब्रेशन (हैप्टिक फीडबैक)"
-                                } else {
-                                    "Tactile touch haptics"
-                                },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Switch(
-                                checked = hapticsEnabled,
-                                onCheckedChange = { enabled ->
-                                    onHapticsEnabledChange(enabled)
-                                    if (enabled) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    }
-                                },
-                                modifier = Modifier.testTag("settings_haptics_switch")
-                            )
-                        }
-                    }
-                }
-
-                // Live Studio Theme Card (Owner can switch live & publish to all users; users see their active OTA theme)
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.42f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Palette,
-                                contentDescription = null,
-                                tint = ElectricCyan,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = if (isOwnerAdmin) {
-                                    if (isHindi) "स्टूडियो थीम (ओनर लाइव कंट्रोल)" else "Studio Theme (Owner Live Control)"
-                                } else {
-                                    if (isHindi) "एक्टिव स्टूडियो थीम" else "Active Studio Theme"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = ElectricCyan
-                            )
-                        }
-                        if (isOwnerAdmin) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AppThemePreset.entries.forEach { preset ->
-                                    FilterChip(
-                                        selected = activeThemePreset == preset,
-                                        onClick = {
-                                            triggerSubtleHaptic()
-                                            onThemePresetChange(preset)
-                                        },
-                                        leadingIcon = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(preset.swatchHex))
-                                            )
-                                        },
-                                        label = {
-                                            Text(if (isHindi) preset.labelHi else preset.labelEn)
-                                        },
-                                        modifier = Modifier.testTag("settings_owner_theme_${preset.wireValue.lowercase()}")
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (isHindi) {
-                                    "यहाँ जो थीम और स्मूथनेस चुनेंगे, अपडेट पब्लिश करने पर सभी यूज़र्स के फ़ोन में लोड होगी।"
-                                } else {
-                                    "Theme & smoothness chosen here are pre-packed when you publish an update to all users."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(activeThemePreset.swatchHex))
-                                )
-                                Text(
-                                    text = if (isHindi) {
-                                        "${activeThemePreset.labelHi} · v$installedVersionName अपडेट से एक्टिव"
-                                    } else {
-                                        "${activeThemePreset.labelEn} · Loaded from v$installedVersionName"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Mobile Update Notifications Status & Quick Enable Card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (notificationsEnabled) StudioSuccess.copy(alpha = 0.45f) else ElectricCyan.copy(alpha = 0.55f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            color = (if (notificationsEnabled) StudioSuccess else ElectricCyan).copy(alpha = 0.18f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = if (notificationsEnabled) StudioSuccess else ElectricCyan,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = if (isHindi) "मोबाइल अपडेट नोटिफ़िकेशन" else "Mobile Update Notifications",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = if (notificationsEnabled) {
-                                    if (isHindi) "ON · नए अपडेट और फ़ीचर अलर्ट एक्टिव हैं" else "ON · Live update & feature alerts active"
-                                } else {
-                                    if (isHindi) "OFF · आने वाले अपडेट पाने के लिए ऑन करें" else "OFF · Turn on to receive new updates"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (notificationsEnabled) StudioSuccess else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!notificationsEnabled) {
-                            Button(
-                                onClick = {
-                                    triggerSubtleHaptic()
-                                    onRequestEnableNotifications()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.testTag("settings_enable_notifications_button")
-                            ) {
-                                Text(if (isHindi) "ऑन करें" else "Enable")
-                            }
-                        }
-                    }
-                }
-
-                // Phone-Style Software Update Entry Card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (softwareUpdateState.hasActionableUpdate) ElectricCyan
-                        else StudioViolet.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable {
-                            triggerSubtleHaptic()
-                            showProfileSettingsSheet = false
-                            showSoftwareUpdateSheet = true
-                            if (softwareUpdateState is SoftwareUpdateUiState.Idle) {
-                                onCheckForUpdates()
-                            }
-                        }
-                        .testTag("settings_software_update_card")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            color = (if (softwareUpdateState.hasActionableUpdate) ElectricCyan else StudioViolet)
-                                .copy(alpha = 0.18f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.SystemUpdate,
-                                    contentDescription = null,
-                                    tint = if (softwareUpdateState.hasActionableUpdate) ElectricCyan else StudioViolet,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = if (isHindi) "सॉफ़्टवेयर अपडेट" else "Software Update",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = when {
-                                    softwareUpdateState is SoftwareUpdateUiState.Installing ->
-                                        if (isHindi) "ऐप में अपडेट इंस्टॉल हो रहा है…" else "Installing update inside app…"
-                                    softwareUpdateState is SoftwareUpdateUiState.Downloading ->
-                                        if (isHindi) "अपडेट डाउनलोड हो रहा है…" else "Downloading update inside app…"
-                                    softwareUpdateState is SoftwareUpdateUiState.ReadyToInstall ->
-                                        if (isHindi) "डाउनलोड पूरा · अभी इंस्टॉल करें" else "Downloaded · Tap to install now"
-                                    softwareUpdateState is SoftwareUpdateUiState.UpdateAvailable ->
-                                        if (isHindi) "नया इन-ऐप अपडेट उपलब्ध है!" else "New in-app update available!"
-                                    softwareUpdateState is SoftwareUpdateUiState.Checking ->
-                                        if (isHindi) "अपडेट चेक हो रहे हैं…" else "Checking for updates…"
-                                    else ->
-                                        if (isHindi) "वर्ज़न v$installedVersionName · इन-ऐप अपडेट चेक करें"
-                                        else "Version v$installedVersionName · Download and install"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (softwareUpdateState.hasActionableUpdate) ElectricCyan
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open software update",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                // Strictly Owner-Only Live Users & App Installs Counter (Hidden from all other users & guests)
-                if (isOwnerAdmin && ownerAnalytics != null) {
-                    OwnerLiveAnalyticsCard(
-                        analytics = ownerAnalytics,
-                        currentLanguage = currentLanguage
-                    )
-                }
-
-                // Owner-Only Quick Publish Update Entry (Strictly hidden from all other users & guests)
-                if (isOwnerAdmin) {
-                    Surface(
-                        color = ElectricCyan.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                triggerSubtleHaptic()
-                                showProfileSettingsSheet = false
-                                showAdminUpdateConsole = true
-                            }
-                            .testTag("settings_owner_publish_update_card")
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                color = ElectricCyan.copy(alpha = 0.22f),
-                                shape = CircleShape,
-                                modifier = Modifier.size(42.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AdminPanelSettings,
-                                        contentDescription = null,
-                                        tint = ElectricCyan,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = if (isHindi) "अपडेट पब्लिश करें (सिर्फ़ ओनर)" else "Publish Update to All Users (Owner)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ElectricCyan
-                                )
-                                Text(
-                                    text = if (isHindi) {
-                                        "अपने फ़ोन से सभी यूज़र्स के लिए नया अपडेट लाइव भेजें"
-                                    } else {
-                                        "Push a new live update from your phone to every user"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Open owner publish update console",
-                                tint = ElectricCyan
-                            )
-                        }
-                    }
-                }
-
-                // One-Tap Share App APK (Quick Share / WhatsApp / Bluetooth)
-                var isSharingApk by remember { mutableStateOf(false) }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, StudioSuccess.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = !isSharingApk) {
-                            triggerSubtleHaptic()
-                            isSharingApk = true
-                            scope.launch {
-                                val res = StudioMediaExporter.shareInstalledAppApk(
-                                    context = context,
-                                    versionName = BuildConfig.VERSION_NAME,
-                                    chooserTitle = if (isHindi) "SUYOG AI STUDIO APK शेयर करें" else "Share SUYOG AI STUDIO APK"
-                                )
-                                isSharingApk = false
-                                res.onFailure { err ->
-                                    snackbarHostState.showSnackbar(
-                                        err.localizedMessage ?: if (isHindi) "APK शेयर नहीं हो सका।" else "Could not prepare APK for sharing."
-                                    )
-                                }
-                            }
-                        }
-                        .testTag("settings_share_app_apk_card")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            color = StudioSuccess.copy(alpha = 0.16f),
-                            shape = CircleShape,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isSharingApk) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp,
-                                        color = StudioSuccess
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = null,
-                                        tint = StudioSuccess,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = if (isHindi) "ऐप APK शेयर करें (Quick Share / WhatsApp)" else "Share App APK (Quick Share / WhatsApp)",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = if (isHindi) {
-                                    "Android 7.0 – 16 सभी मोबाइल के लिए इंस्टॉल APK भेजें"
-                                } else {
-                                    "Send installable v${BuildConfig.VERSION_NAME} APK · Works on Android 7.0 – 16"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Share installed APK",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                if (isGuestMode) {
-                    Button(
-                        onClick = {
-                            showProfileSettingsSheet = false
-                            triggerGuestGoogleSignIn()
-                        },
-                        enabled = !isUpgradingGuest,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("settings_guest_google_signin_button")
-                    ) {
-                        Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (isHindi) {
-                                "Google से लॉगिन करें और हिस्ट्री सिंक करें"
-                            } else {
-                                "Sign in with Google & Sync History"
-                            }
-                        )
-                    }
-                } else {
-                    // Account Switching & Sign Out
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                showProfileSettingsSheet = false
-                                onSwitchAccount { errMsg ->
-                                    scope.launch { snackbarHostState.showSnackbar(errMsg) }
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("settings_switch_account_button")
-                        ) {
-                            Icon(Icons.Filled.SwitchAccount, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.switchAccountCta, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-
-                        Button(
-                            onClick = {
-                                showProfileSettingsSheet = false
-                                showSignOutConfirmDialog = true
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            ),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("settings_sign_out_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.signOutCta)
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -1615,9 +1296,41 @@ fun StudioShell(
         )
     }
 
-    // Automatic Optional or Mandatory Update Dialog (deferred safely while active generation/chat is running)
+    if (showProPlansStore) {
+        com.example.ui.components.ProPlansStoreSheet(
+            billingState = playBillingState,
+            entitlement = userEntitlement,
+            isGuestMode = isGuestMode,
+            currentLanguage = currentLanguage,
+            onSelectProduct = { productId ->
+                onLaunchPlanPurchase(productId) { msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onRestorePurchases = {
+                onRestorePurchases { msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                }
+            },
+            onSignInFirst = {
+                showProPlansStore = false
+                triggerGuestGoogleSignIn()
+            },
+            onDismiss = { showProPlansStore = false }
+        )
+    }
+
+    // Strictly In-App Software Update Popup (never shown outside the app, never repeats after install)
     val actionableUpdate = softwareUpdateState as? SoftwareUpdateUiState.UpdateAvailable
+    val isStrictlyNewerRelease = actionableUpdate != null && (
+        actionableUpdate.availableVersionCode > installedVersionCode ||
+            (
+                com.example.update.SemVerComparator.isValidSemVer(actionableUpdate.latestVersionName) &&
+                    com.example.update.SemVerComparator.compare(actionableUpdate.latestVersionName, installedVersionName) > 0
+                )
+        )
     val shouldShowPromptDialog = actionableUpdate != null &&
+        isStrictlyNewerRelease &&
         !isBusyWithImportantTask &&
         !showSoftwareUpdateSheet &&
         !showAdminUpdateConsole &&
@@ -1691,6 +1404,61 @@ fun StudioShell(
             }
         )
     }
+
+    if (showVoiceAssistant) {
+        VoiceAssistantScreen(
+            currentLanguage = currentLanguage,
+            aiService = aiService,
+            aiOrchestrator = aiOrchestrator,
+            onClose = { showVoiceAssistant = false },
+            onNavigateCreateTool = { tool, prompt -> openCreateTool(tool, prompt) },
+            onChangeTheme = { nextTheme -> onAppThemeChange(nextTheme) },
+            onOpenChatHistory = {
+                openCreateTool(CreateToolMode.CHAT, null)
+                scope.launch { drawerState.open() }
+            },
+            onOpenLibrary = { navigateToTab(StudioTab.LIBRARY) },
+            onOpenProfile = { navigateToTab(StudioTab.PROFILE) },
+            onOpenSoftwareUpdates = {
+                showSoftwareUpdateSheet = true
+                if (softwareUpdateState is SoftwareUpdateUiState.Idle) {
+                    onCheckForUpdates()
+                }
+            },
+            onConfirmedSensitiveAction = { sensitiveAction ->
+                when (sensitiveAction) {
+                    SensitiveVoiceAction.SIGN_OUT -> onSignOut()
+                    SensitiveVoiceAction.CLEAR_CHAT -> {
+                        sessionViewModel.startNewSession()
+                        openCreateTool(CreateToolMode.CHAT, null)
+                    }
+                    SensitiveVoiceAction.PUBLISH_UPDATE -> {
+                        if (isOwnerAdmin) {
+                            showAdminUpdateConsole = true
+                        } else {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (isHindi) "अपडेट पब्लिश करने की अनुमति केवल ऐप ओनर को है।"
+                                    else "Only the verified app owner can publish updates."
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    if (isGuestMode && guestQuotaStatus.isLimitReached && !isBusyWithImportantTask) {
+        GuestLimitReachedDialog(
+            quotaStatus = guestQuotaStatus,
+            triggeredFeature = triggeredGuestLimitFeature,
+            currentLanguage = currentLanguage,
+            isSigningIn = isUpgradingGuest,
+            errorMessage = guestUpgradeError,
+            onContinueWithGoogle = { triggerGuestGoogleSignIn() }
+        )
+    }
 }
 
 @Composable
@@ -1699,32 +1467,15 @@ private fun StudioTabIcon(
     selected: Boolean,
     contentDescription: String
 ) {
-    when (tab) {
-        StudioTab.CHAT -> {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_chatbot_tab),
-                contentDescription = contentDescription,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        StudioTab.VAULT -> {
-            SuyogSymbolIcon(
-                size = 24.dp,
-                alpha = if (selected) 1f else 0.78f,
-                contentDescription = contentDescription
-            )
-        }
-        StudioTab.IMAGE -> {
-            Icon(
-                imageVector = if (selected) Icons.Filled.Image else Icons.Outlined.Image,
-                contentDescription = contentDescription
-            )
-        }
-        StudioTab.VIDEO -> {
-            Icon(
-                imageVector = if (selected) Icons.Filled.Movie else Icons.Outlined.Movie,
-                contentDescription = contentDescription
-            )
-        }
+    val icon = when (tab) {
+        StudioTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+        StudioTab.EXPLORE -> if (selected) Icons.Filled.Explore else Icons.Outlined.Explore
+        StudioTab.CREATE -> if (selected) Icons.Filled.AddCircle else Icons.Outlined.AddCircleOutline
+        StudioTab.LIBRARY -> if (selected) Icons.Filled.PhotoLibrary else Icons.Outlined.PhotoLibrary
+        StudioTab.PROFILE -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
     }
+    Icon(
+        imageVector = icon,
+        contentDescription = contentDescription
+    )
 }

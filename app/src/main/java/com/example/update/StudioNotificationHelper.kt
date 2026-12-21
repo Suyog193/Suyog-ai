@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.example.MainActivity
 import com.example.R
 
@@ -45,7 +46,7 @@ object StudioNotificationHelper {
             }
         } else {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = android.net.Uri.parse("package:${context.packageName}")
+                data = "package:${context.packageName}".toUri()
             }
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -116,6 +117,12 @@ object StudioNotificationHelper {
             true
         } catch (_: SecurityException) {
             false
+        }
+    }
+
+    fun cancelSoftwareUpdateNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_UPDATE)
         }
     }
 }

@@ -83,7 +83,7 @@ fun AdminUpdateConsoleSheet(
     adminEmail: String,
     isBusy: Boolean,
     currentLanguage: AppLanguage,
-    activeThemePreset: AppThemePreset = AppThemePreset.EMERALD_AMOLED,
+    activeThemePreset: AppThemePreset = AppThemePreset.BRIGHT_SKY_FAMILY,
     activeSmoothnessMode: AppSmoothnessMode = AppSmoothnessMode.ULTRA_SMOOTH,
     activeHapticsEnabled: Boolean = true,
     ownerAnalytics: OwnerAppAnalytics? = null,
@@ -558,8 +558,8 @@ fun AdminUpdateConsoleSheet(
                 testTag = "admin_force_update_switch"
             )
             AdminSwitchRow(
-                title = if (isHindi) "ऑटो अपडेट अलर्ट + नोटिफ़िकेशन" else "Auto Update Prompt & Notification",
-                subtitle = if (isHindi) "यूज़र के फ़ोन पर नोटिफ़िकेशन और ऐप में अपडेट पॉपअप भेजें" else "Send phone notification & automatic in-app update prompt",
+                title = if (isHindi) "इन-ऐप अपडेट पॉपअप अलर्ट" else "In-App Update Popup Alert",
+                subtitle = if (isHindi) "केवल ऐप के अंदर सभी यूज़र्स को ऑटो अपडेट पॉपअप दिखाएं" else "Show automatic update popup strictly inside the app for users",
                 checked = notificationsEnabled,
                 onCheckedChange = { notificationsEnabled = it },
                 testTag = "admin_notifications_switch"

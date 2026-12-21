@@ -13,10 +13,22 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
+import java.util.concurrent.atomic.AtomicReference
+
 private const val TAG = "AppAnalyticsRepository"
 private const val INSTALLATIONS_COLLECTION = "appInstallations"
 private const val ACTIVE_NOW_WINDOW_MS = 5 * 60 * 1000L // 5 minutes
 private const val ACTIVE_TODAY_WINDOW_MS = 24 * 60 * 60 * 1000L // 24 hours
+private const val MIN_DUPLICATE_ONLINE_HEARTBEAT_GAP_MS = 15_000L
+
+internal data class HeartbeatFingerprint(
+    val deviceId: String,
+    val online: Boolean,
+    val signedIn: Boolean,
+    val appVersion: String,
+    val notificationsEnabled: Boolean,
+    val sentAtMs: Long
+)
 
 data class OwnerAppAnalytics(
     val totalInstalledUsers: Int = 0,
@@ -44,6 +56,7 @@ class AppAnalyticsRepository(context: Context) {
     private val databaseId: String = context.getString(R.string.firestore_database_id)
     private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
     private val installationsCol = firestore.collection(INSTALLATIONS_COLLECTION)
+    private val lastHeartbeatRef = AtomicReference<HeartbeatFingerprint?>(null)
 
     suspend fun recordHeartbeat(
         deviceId: String,
@@ -57,6 +70,31 @@ class AppAnalyticsRepository(context: Context) {
         val safeId = deviceId.trim().take(64)
         if (safeId.isEmpty()) return
         val safeVersion = appVersion.trim().ifBlank { "1.0.0" }.take(24)
+
+        val nowMs = System.currentTimeMillis()
+        if (shouldThrottleDuplicateHeartbeat(
+                previous = lastHeartbeatRef.get(),
+                deviceId = safeId,
+                online = online,
+                signedIn = signedIn,
+                appVersion = safeVersion,
+                notificationsEnabled = notificationsEnabled,
+                nowMs = nowMs
+            )
+        ) {
+            return
+        }
+        lastHeartbeatRef.set(
+            HeartbeatFingerprint(
+                deviceId = safeId,
+                online = online,
+                signedIn = signedIn,
+                appVersion = safeVersion,
+                notificationsEnabled = notificationsEnabled,
+                sentAtMs = nowMs
+            )
+        )
+
         val docRef = installationsCol.document(safeId)
 
         val updatePayload = hashMapOf<String, Any>(
@@ -156,20 +194,20 @@ class AppAnalyticsRepository(context: Context) {
             var latestVersionCount = 0
 
             for (doc in docs) {
+                val notifOn = doc.getBoolean("notificationsEnabled") == true
+                if (!notifOn) continue
+
                 val isOnline = doc.getBoolean("online") == true
                 val isSignedIn = doc.getBoolean("signedIn") == true
-                val notifOn = doc.getBoolean("notificationsEnabled") != false
                 val docVersion = doc.getString("appVersion")?.trim().orEmpty()
                 val lastActiveMs = doc.getTimestamp(
                     "lastActiveAt",
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )?.toDate()?.time ?: 0L
 
+                notificationsOnCount++
                 if (isSignedIn) {
                     signedInCount++
-                }
-                if (notifOn) {
-                    notificationsOnCount++
                 }
                 if (latestVer.isNotEmpty() && docVersion.equals(latestVer, ignoreCase = true)) {
                     latestVersionCount++
@@ -183,7 +221,7 @@ class AppAnalyticsRepository(context: Context) {
                 }
             }
 
-            val total = docs.size
+            val total = notificationsOnCount
             trySend(
                 OwnerAppAnalytics(
                     totalInstalledUsers = total,
@@ -202,6 +240,30 @@ class AppAnalyticsRepository(context: Context) {
 
         awaitClose {
             registration.remove()
+        }
+    }
+
+    companion object {
+        internal fun shouldThrottleDuplicateHeartbeat(
+            previous: HeartbeatFingerprint?,
+            deviceId: String,
+            online: Boolean,
+            signedIn: Boolean,
+            appVersion: String,
+            notificationsEnabled: Boolean,
+            nowMs: Long
+        ): Boolean {
+            if (previous == null) return false
+            // Always flush offline transitions immediately
+            if (!online) return false
+            val isSameState = previous.deviceId == deviceId &&
+                previous.online == online &&
+                previous.signedIn == signedIn &&
+                previous.appVersion == appVersion &&
+                previous.notificationsEnabled == notificationsEnabled
+            if (!isSameState) return false
+            val elapsedMs = nowMs - previous.sentAtMs
+            return elapsedMs in 0L until MIN_DUPLICATE_ONLINE_HEARTBEAT_GAP_MS
         }
     }
 }

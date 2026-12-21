@@ -13,33 +13,42 @@ enum class GuestFeatureType {
 }
 
 /**
- * Tracks local session creation counters across AI Chat, AI Photo, and AI Video.
- * All users (Guest, Signed-In, and Owner) enjoy 100% unlimited usage with zero locks.
+ * Tracks Guest Mode usage across AI Chat, AI Photo, and AI Video.
+ * Guest Mode allows strictly 3 total free uses ([GuestQuotaManager.MAX_GUEST_USES]);
+ * once all 3 uses are completed, the user is directly prompted to sign in with Google
+ * for unlimited access and automatic cloud history sync.
  */
 data class GuestQuotaStatus(
     val chatUses: Int = 0,
     val photoUses: Int = 0,
     val videoUses: Int = 0,
-    val maxUsesPerFeature: Int = GuestQuotaManager.UNLIMITED_USES
+    val maxTotalUses: Int = GuestQuotaManager.MAX_GUEST_USES
 ) {
-    val isUnlimited: Boolean get() = true
-    val chatRemaining: Int get() = Int.MAX_VALUE
-    val photoRemaining: Int get() = Int.MAX_VALUE
-    val videoRemaining: Int get() = Int.MAX_VALUE
-
-    val reachedLimitFeature: GuestFeatureType?
-        get() = null
+    val totalUses: Int get() = (chatUses + photoUses + videoUses).coerceAtLeast(0)
+    val remainingUses: Int get() = (maxTotalUses - totalUses).coerceAtLeast(0)
+    val isUnlimited: Boolean get() = false
 
     val isLimitReached: Boolean
-        get() = false
+        get() = totalUses >= maxTotalUses
+
+    val reachedLimitFeature: GuestFeatureType?
+        get() = if (!isLimitReached) {
+            null
+        } else {
+            when {
+                videoUses >= chatUses && videoUses >= photoUses && videoUses > 0 -> GuestFeatureType.VIDEO
+                photoUses >= chatUses && photoUses > 0 -> GuestFeatureType.PHOTO
+                else -> GuestFeatureType.CHAT
+            }
+        }
 
     val minRemaining: Int
-        get() = Int.MAX_VALUE
+        get() = remainingUses
 }
 
 /**
- * Tracks local usage stats across AI Chat, AI Photo, and AI Video without enforcing any limit.
- * Google Sign-In remains optional for multi-device Cloud Sync and Owner Admin tools.
+ * Persists Guest Mode usage counts in SharedPreferences so closing or restarting the app
+ * cannot reset the 3-use Guest Mode trial limit.
  */
 class GuestQuotaManager(context: Context) {
 
@@ -55,12 +64,12 @@ class GuestQuotaManager(context: Context) {
         chatUses = prefs.getInt(KEY_CHAT_USES, 0).coerceAtLeast(0),
         photoUses = prefs.getInt(KEY_PHOTO_USES, 0).coerceAtLeast(0),
         videoUses = prefs.getInt(KEY_VIDEO_USES, 0).coerceAtLeast(0),
-        maxUsesPerFeature = UNLIMITED_USES
+        maxTotalUses = MAX_GUEST_USES
     )
 
     fun currentStatus(): GuestQuotaStatus = _quotaState.value
 
-    fun canUseFeatureInGuestMode(): Boolean = true
+    fun canUseFeatureInGuestMode(): Boolean = !_quotaState.value.isLimitReached
 
     fun recordUsage(feature: GuestFeatureType): GuestQuotaStatus {
         val current = _quotaState.value
@@ -79,8 +88,7 @@ class GuestQuotaManager(context: Context) {
     }
 
     companion object {
-        const val UNLIMITED_USES = Int.MAX_VALUE
-        const val MAX_GUEST_USES = Int.MAX_VALUE
+        const val MAX_GUEST_USES = 3
         private const val PREFS_NAME = "suyog_studio_workspace"
         private const val KEY_CHAT_USES = "guest_chat_uses"
         private const val KEY_PHOTO_USES = "guest_photo_uses"

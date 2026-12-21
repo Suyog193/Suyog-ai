@@ -156,7 +156,9 @@ fun StudioHistoryDrawerContent(
                 SuyogSidebarBrandLogo(
                     title = strings.studioHistoryTitle,
                     subtitle = if (isGuestMode) {
-                        if (isHindi) "अनलिमिटेड · लोकल" else "UNLIMITED · LOCAL"
+                        val rem = guestQuotaStatus?.remainingUses ?: 0
+                        val max = guestQuotaStatus?.maxTotalUses ?: 3
+                        if (isHindi) "गेस्ट · $rem/$max बाकी" else "GUEST · $rem/$max LEFT"
                     } else {
                         strings.cloudSyncedSubtitle
                     }
@@ -192,9 +194,9 @@ fun StudioHistoryDrawerContent(
                     ) {
                         Text(
                             text = if (isHindi) {
-                                "अनलिमिटेड चैट, फ़ोटो और वीडियो सक्रिय · क्लाउड सिंक के लिए कभी भी Google से लॉगिन करें"
+                                "गेस्ट मोड: ${guestQuotaStatus.totalUses.coerceAtMost(guestQuotaStatus.maxTotalUses)}/${guestQuotaStatus.maxTotalUses} उपयोग पूरे · 3 बार के बाद अनलिमिटेड उपयोग के लिए Google साइन-इन ज़रूरी है"
                             } else {
-                                "Unlimited AI Chat, Photo & Video active · Sign in with Google anytime for Cloud Sync"
+                                "Guest Mode: ${guestQuotaStatus.totalUses.coerceAtMost(guestQuotaStatus.maxTotalUses)}/${guestQuotaStatus.maxTotalUses} uses · Google Sign-In required after 3 uses for unlimited access"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -326,7 +328,11 @@ fun StudioHistoryDrawerContent(
                         )
                     }
                 } else {
-                    items(filteredSessions, key = { "chat_${it.id}" }) { session ->
+                    items(
+                        items = filteredSessions,
+                        key = { "chat_${it.id}" },
+                        contentType = { "chat_session" }
+                    ) { session ->
                         val isActive = session.id == activeSessionId
                         DrawerChatRow(
                             session = session,

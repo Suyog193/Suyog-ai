@@ -2,9 +2,11 @@ package com.example.ui.theme
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
+import com.example.data.model.AppTheme
 import com.example.data.model.AppThemePreset
 
 data class StudioColorPalette(
+    val isLight: Boolean,
     val background: Color,
     val surface: Color,
     val surfaceLow: Color,
@@ -28,6 +30,10 @@ data class StudioColorPalette(
     val outline: Color,
     val outlineVariant: Color,
     val success: Color,
+    val error: Color,
+    val onError: Color,
+    val errorContainer: Color,
+    val onErrorContainer: Color,
     val authCanvasBg: Color,
     val authGlowLeft: Color,
     val authGlowRight: Color,
@@ -48,7 +54,136 @@ data class StudioColorPalette(
     val authPillText: Color
 )
 
+/**
+ * Colorful, welcoming, family-friendly Light Mode palette:
+ * Clean pure-white backgrounds, bright sky blue & playful purple accents,
+ * soft pastel containers, and crisp high-contrast ink for kids & adults.
+ */
+val BrightSkyFamilyPalette = StudioColorPalette(
+    isLight = true,
+    background = Color(0xFFFFFFFF),
+    surface = Color(0xFFFFFFFF),
+    surfaceLow = Color(0xFFF7F9FF),
+    surfaceContainer = Color(0xFFFFFFFF),
+    surfaceHigh = Color(0xFFF2F5FF),
+    surfaceHighest = Color(0xFFE6ECFF),
+    primary = Color(0xFF2563EB),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDBEAFE),
+    primaryLight = Color(0xFF1D4ED8),
+    secondary = Color(0xFF7C3AED),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFEDE9FE),
+    secondaryLight = Color(0xFF5B21B6),
+    tertiary = Color(0xFFEC4899),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFFCE7F3),
+    tertiaryLight = Color(0xFF9D174D),
+    inkPrimary = Color(0xFF141B34),
+    inkSecondary = Color(0xFF515E80),
+    outline = Color(0xFF93C5FD),
+    outlineVariant = Color(0xFFE2E8F8),
+    success = Color(0xFF16A34A),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B),
+    authCanvasBg = Color(0xFFF7F9FF),
+    authGlowLeft = Color(0xFFBFDBFE),
+    authGlowRight = Color(0xFFDDD6FE),
+    authCardBg = Color(0xFFFFFFFF),
+    authCardBorder = Color(0xFFDCE6FF),
+    authPrimaryBtnBg = Color(0xFF2563EB),
+    authPrimaryBtnBorder = Color(0xFF60A5FA),
+    authSecondaryBtnBg = Color(0xFFF5F3FF),
+    authSecondaryBtnBorder = Color(0xFFDDD6FE),
+    authPillBg = Color(0xFFFFFFFF),
+    authPillBorder = Color(0xFFDCE6FF),
+    authEmblemStart = Color(0xFF38BDF8),
+    authEmblemMid = Color(0xFF3B82F6),
+    authEmblemEnd = Color(0xFF8B5CF6),
+    authTextPrimary = Color(0xFF141B34),
+    authTextSecondary = Color(0xFF475577),
+    authTextMuted = Color(0xFF687699),
+    authPillText = Color(0xFF1E3A8A)
+)
+
+// Playful pastel card tokens for Home, Explore & Create feature tiles
+val PastelSkyBg = Color(0xFFEFF6FF)
+val PastelSkyBorder = Color(0xFFBFDBFE)
+val PastelSkyAccent = Color(0xFF2563EB)
+
+val PastelPurpleBg = Color(0xFFF5F3FF)
+val PastelPurpleBorder = Color(0xFFDDD6FE)
+val PastelPurpleAccent = Color(0xFF7C3AED)
+
+val PastelMintBg = Color(0xFFECFDF5)
+val PastelMintBorder = Color(0xFFA7F3D0)
+val PastelMintAccent = Color(0xFF059669)
+
+val PastelPeachBg = Color(0xFFFFF7ED)
+val PastelPeachBorder = Color(0xFFFED7AA)
+val PastelPeachAccent = Color(0xFFEA580C)
+
+val PastelPinkBg = Color(0xFFFDF2F8)
+val PastelPinkBorder = Color(0xFFFBCFE8)
+val PastelPinkAccent = Color(0xFFDB2777)
+
+/**
+ * Clean, airy, fresh botanical green & pure-white Family-Friendly light theme
+ * with soft mint accents, rounded card depth, and crisp dark-forest typography.
+ */
+val FreshMintFamilyPalette = StudioColorPalette(
+    isLight = true,
+    background = Color(0xFFF3FAF6),
+    surface = Color(0xFFFFFFFF),
+    surfaceLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFFFFFFF),
+    surfaceHigh = Color(0xFFECF8F1),
+    surfaceHighest = Color(0xFFD9F2E4),
+    primary = Color(0xFF16A34A),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFDCFCE7),
+    primaryLight = Color(0xFF0A5C2E),
+    secondary = Color(0xFF0D9488),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFCCFBF1),
+    secondaryLight = Color(0xFF115E59),
+    tertiary = Color(0xFF10B981),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFD1FAE5),
+    tertiaryLight = Color(0xFF065F46),
+    inkPrimary = Color(0xFF0F2419),
+    inkSecondary = Color(0xFF4A6859),
+    outline = Color(0xFF6EE7B7),
+    outlineVariant = Color(0xFFD4ECDE),
+    success = Color(0xFF16A34A),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B),
+    authCanvasBg = Color(0xFFF3FAF6),
+    authGlowLeft = Color(0xFFA7F3D0),
+    authGlowRight = Color(0xFFBBF7D0),
+    authCardBg = Color(0xFFFFFFFF),
+    authCardBorder = Color(0xFFC8EBD7),
+    authPrimaryBtnBg = Color(0xFF16A34A),
+    authPrimaryBtnBorder = Color(0xFF22C55E),
+    authSecondaryBtnBg = Color(0xFFF0FBF4),
+    authSecondaryBtnBorder = Color(0xFFBBE5CC),
+    authPillBg = Color(0xFFFFFFFF),
+    authPillBorder = Color(0xFFCDEBD9),
+    authEmblemStart = Color(0xFF4ADE80),
+    authEmblemMid = Color(0xFF16A34A),
+    authEmblemEnd = Color(0xFF0D9488),
+    authTextPrimary = Color(0xFF0F2419),
+    authTextSecondary = Color(0xFF3E5B4C),
+    authTextMuted = Color(0xFF5D7A6B),
+    authPillText = Color(0xFF14532D)
+)
+
 val EmeraldAmoledPalette = StudioColorPalette(
+    isLight = false,
     background = Color(0xFF000000),
     surface = Color(0xFF050806),
     surfaceLow = Color(0xFF060A07),
@@ -72,6 +207,10 @@ val EmeraldAmoledPalette = StudioColorPalette(
     outline = Color(0xFF2CE06B),
     outlineVariant = Color(0xFF1D5E34),
     success = Color(0xFF35E06C),
+    error = Color(0xFFFF5C72),
+    onError = Color(0xFF470010),
+    errorContainer = Color(0xFF5A0D1E),
+    onErrorContainer = Color(0xFFFFD9DE),
     authCanvasBg = Color(0xFF000000),
     authGlowLeft = Color(0xFF105C2B),
     authGlowRight = Color(0xFF0A401E),
@@ -93,6 +232,7 @@ val EmeraldAmoledPalette = StudioColorPalette(
 )
 
 val ClassicCyanPalette = StudioColorPalette(
+    isLight = false,
     background = Color(0xFF000000),
     surface = Color(0xFF05080D),
     surfaceLow = Color(0xFF070B12),
@@ -116,6 +256,10 @@ val ClassicCyanPalette = StudioColorPalette(
     outline = Color(0xFF28D7F4),
     outlineVariant = Color(0xFF1E4C63),
     success = Color(0xFF35E06C),
+    error = Color(0xFFFF5C72),
+    onError = Color(0xFF470010),
+    errorContainer = Color(0xFF5A0D1E),
+    onErrorContainer = Color(0xFFFFD9DE),
     authCanvasBg = Color(0xFF000000),
     authGlowLeft = Color(0xFF0E4964),
     authGlowRight = Color(0xFF1B2B63),
@@ -137,6 +281,7 @@ val ClassicCyanPalette = StudioColorPalette(
 )
 
 val RoyalGoldAmoledPalette = StudioColorPalette(
+    isLight = false,
     background = Color(0xFF000000),
     surface = Color(0xFF090704),
     surfaceLow = Color(0xFF0D0A05),
@@ -160,6 +305,10 @@ val RoyalGoldAmoledPalette = StudioColorPalette(
     outline = Color(0xFFF5B942),
     outlineVariant = Color(0xFF694B14),
     success = Color(0xFF35E06C),
+    error = Color(0xFFFF5C72),
+    onError = Color(0xFF470010),
+    errorContainer = Color(0xFF5A0D1E),
+    onErrorContainer = Color(0xFFFFD9DE),
     authCanvasBg = Color(0xFF000000),
     authGlowLeft = Color(0xFF5E4108),
     authGlowRight = Color(0xFF452D05),
@@ -181,6 +330,7 @@ val RoyalGoldAmoledPalette = StudioColorPalette(
 )
 
 val CrimsonAmoledPalette = StudioColorPalette(
+    isLight = false,
     background = Color(0xFF000000),
     surface = Color(0xFF0A0506),
     surfaceLow = Color(0xFF0F0709),
@@ -204,6 +354,10 @@ val CrimsonAmoledPalette = StudioColorPalette(
     outline = Color(0xFFFF4D6D),
     outlineVariant = Color(0xFF6E1E30),
     success = Color(0xFF35E06C),
+    error = Color(0xFFFF5C72),
+    onError = Color(0xFF470010),
+    errorContainer = Color(0xFF5A0D1E),
+    onErrorContainer = Color(0xFFFFD9DE),
     authCanvasBg = Color(0xFF000000),
     authGlowLeft = Color(0xFF641124),
     authGlowRight = Color(0xFF470B19),
@@ -224,14 +378,89 @@ val CrimsonAmoledPalette = StudioColorPalette(
     authPillText = Color(0xFFFFDCE3)
 )
 
+/**
+ * Sleek Midnight Blue & Purple Dark Mode counterpart to BrightSkyFamilyPalette,
+ * keeping the app's bright blue & purple brand identity when Dark or System Dark is active.
+ */
+val MidnightSkyDarkPalette = StudioColorPalette(
+    isLight = false,
+    background = Color(0xFF090E1A),
+    surface = Color(0xFF0F1629),
+    surfaceLow = Color(0xFF121A30),
+    surfaceContainer = Color(0xFF17213B),
+    surfaceHigh = Color(0xFF1E2B4A),
+    surfaceHighest = Color(0xFF27375D),
+    primary = Color(0xFF60A5FA),
+    onPrimary = Color(0xFF061A3A),
+    primaryContainer = Color(0xFF1A3668),
+    primaryLight = Color(0xFFDBEAFE),
+    secondary = Color(0xFFA78BFA),
+    onSecondary = Color(0xFF1F0E47),
+    secondaryContainer = Color(0xFF35216B),
+    secondaryLight = Color(0xFFEDE9FE),
+    tertiary = Color(0xFFF472B6),
+    onTertiary = Color(0xFF3D0722),
+    tertiaryContainer = Color(0xFF5D183B),
+    tertiaryLight = Color(0xFFFCE7F3),
+    inkPrimary = Color(0xFFF8FAFC),
+    inkSecondary = Color(0xFFA9B7D4),
+    outline = Color(0xFF60A5FA),
+    outlineVariant = Color(0xFF28385E),
+    success = Color(0xFF34D399),
+    error = Color(0xFFFF6B81),
+    onError = Color(0xFF470010),
+    errorContainer = Color(0xFF5A0D1E),
+    onErrorContainer = Color(0xFFFFD9DE),
+    authCanvasBg = Color(0xFF090E1A),
+    authGlowLeft = Color(0xFF1D4ED8),
+    authGlowRight = Color(0xFF6D28D9),
+    authCardBg = Color(0xFF121A30),
+    authCardBorder = Color(0xFF3B82F6),
+    authPrimaryBtnBg = Color(0xFF3B82F6),
+    authPrimaryBtnBorder = Color(0xFF93C5FD),
+    authSecondaryBtnBg = Color(0xFF1B1F3B),
+    authSecondaryBtnBorder = Color(0xFF7C3AED),
+    authPillBg = Color(0xFF162038),
+    authPillBorder = Color(0xFF2E4370),
+    authEmblemStart = Color(0xFF38BDF8),
+    authEmblemMid = Color(0xFF60A5FA),
+    authEmblemEnd = Color(0xFFA78BFA),
+    authTextPrimary = Color(0xFFF8FAFC),
+    authTextSecondary = Color(0xFFC2CEE6),
+    authTextMuted = Color(0xFF8C9EC2),
+    authPillText = Color(0xFFDBEAFE)
+)
+
 fun paletteForThemePreset(preset: AppThemePreset): StudioColorPalette = when (preset) {
+    AppThemePreset.BRIGHT_SKY_FAMILY -> BrightSkyFamilyPalette
+    AppThemePreset.FRESH_MINT_FAMILY -> FreshMintFamilyPalette
     AppThemePreset.EMERALD_AMOLED -> EmeraldAmoledPalette
     AppThemePreset.CLASSIC_CYAN -> ClassicCyanPalette
     AppThemePreset.ROYAL_GOLD_AMOLED -> RoyalGoldAmoledPalette
     AppThemePreset.CRIMSON_AMOLED -> CrimsonAmoledPalette
 }
 
-internal val ActiveStudioPaletteState = mutableStateOf(EmeraldAmoledPalette)
+fun resolveStudioPalette(
+    appTheme: AppTheme,
+    themePreset: AppThemePreset,
+    isSystemDark: Boolean
+): StudioColorPalette {
+    val presetPalette = paletteForThemePreset(themePreset)
+    val useDark = when (appTheme) {
+        AppTheme.LIGHT -> false
+        AppTheme.DARK -> true
+        AppTheme.SYSTEM -> isSystemDark
+    }
+    return if (useDark) {
+        if (!presetPalette.isLight) presetPalette else MidnightSkyDarkPalette
+    } else {
+        if (presetPalette.isLight) presetPalette else BrightSkyFamilyPalette
+    }
+}
+
+internal val ActiveStudioPaletteState = mutableStateOf(BrightSkyFamilyPalette)
+
+val IsLightStudioTheme: Boolean get() = ActiveStudioPaletteState.value.isLight
 
 // Dynamic snapshot-state-backed tokens so OTA theme updates recolor every screen immediately
 val ObsidianBackground: Color get() = ActiveStudioPaletteState.value.background
@@ -278,16 +507,16 @@ val StudioInkSecondary: Color get() = ActiveStudioPaletteState.value.inkSecondar
 val StudioOutline: Color get() = ActiveStudioPaletteState.value.outline
 val StudioOutlineVariant: Color get() = ActiveStudioPaletteState.value.outlineVariant
 
-// Semantic Status Colors (error/amber preserved for safety clarity)
-val StudioError = Color(0xFFFF5C72)
-val StudioOnError = Color(0xFF470010)
-val StudioErrorContainer = Color(0xFF5A0D1E)
-val StudioOnErrorContainer = Color(0xFFFFD9DE)
+// Semantic Status Colors (automatically adapted for light & dark themes)
+val StudioError: Color get() = ActiveStudioPaletteState.value.error
+val StudioOnError: Color get() = ActiveStudioPaletteState.value.onError
+val StudioErrorContainer: Color get() = ActiveStudioPaletteState.value.errorContainer
+val StudioOnErrorContainer: Color get() = ActiveStudioPaletteState.value.onErrorContainer
 
 val StudioSuccess: Color get() = ActiveStudioPaletteState.value.success
-val StudioAmber = Color(0xFFFFB547)
+val StudioAmber = Color(0xFFF59E0B)
 
-// Pure AMOLED Auth & Splash Palette
+// Auth & Splash Palette
 val AuthCanvasBg: Color get() = ActiveStudioPaletteState.value.authCanvasBg
 val AuthGlowLeftViolet: Color get() = ActiveStudioPaletteState.value.authGlowLeft
 val AuthGlowRightRose: Color get() = ActiveStudioPaletteState.value.authGlowRight
