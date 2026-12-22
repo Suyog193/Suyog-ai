@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.R
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
+import com.example.core.safeFirebaseAuthOrNull
+import com.example.core.safeFirestoreOrNull
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
@@ -12,8 +14,6 @@ import com.example.data.model.CreationStatus
 import com.example.data.model.CreationType
 import com.example.data.model.StudioCreation
 import com.example.data.model.UserProfile
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -34,15 +34,25 @@ import kotlinx.coroutines.tasks.await
  */
 class StudioFirestoreRepository(context: Context) : StudioRepository {
 
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    private val appContext = context.applicationContext
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id)
+    }.getOrDefault("")
+    private val firestoreOrNull: FirebaseFirestore? by lazy {
+        safeFirestoreOrNull(appContext, databaseId)
+    }
+    private val authOrNull
+        get() = safeFirebaseAuthOrNull(appContext)
+
+    private fun requireDb(): FirebaseFirestore =
+        firestoreOrNull
+            ?: throw IllegalStateException("Cloud sync is unavailable in this build configuration.")
 
     private fun requireUid(): String =
-        Firebase.auth.currentUser?.uid
+        authOrNull?.currentUser?.uid
             ?: throw IllegalStateException("Please sign in with Google to sync your studio data.")
 
-    private fun userDoc(uid: String) = db.collection("users").document(uid)
+    private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
     private fun sessionsCol(uid: String) = userDoc(uid).collection("chatSessions")
     private fun messagesCol(uid: String, sessionId: String) =
         sessionsCol(uid).document(sessionId).collection("messages")
@@ -57,7 +67,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
     }
 
     private suspend fun ensureAuthTokenReady(uid: String) {
-        val user = Firebase.auth.currentUser ?: return
+        val user = authOrNull?.currentUser ?: return
         if (user.uid != uid) return
         try {
             user.getIdToken(false).await()
@@ -69,7 +79,10 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
     }
 
     override suspend fun ensureUserProfile(): Result<Unit> {
-        val user = Firebase.auth.currentUser
+        if (firestoreOrNull == null) {
+            return Result.failure(IllegalStateException("Cloud sync is unavailable in this build."))
+        }
+        val user = authOrNull?.currentUser
             ?: return Result.failure(IllegalStateException("Google Sign-In required."))
         val uid = user.uid
         val path = "users/$uid"
@@ -107,7 +120,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
         } catch (err: CancellationException) {
             throw err
         } catch (err: Exception) {
-            if (Firebase.auth.currentUser?.uid == uid) {
+            if (authOrNull?.currentUser?.uid == uid) {
                 handleFirestoreError(err, OperationType.WRITE, path)
             }
             Result.failure(err)
@@ -116,7 +129,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
 
     override fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
         val uid = userId.takeIf { it.isNotBlank() } ?: return@flow
-        if (Firebase.auth.currentUser?.uid != uid) {
+        if (firestoreOrNull == null || authOrNull?.currentUser?.uid != uid) {
             emit(null)
             return@flow
         }
@@ -135,7 +148,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    if (Firebase.auth.currentUser?.uid == uid) {
+                    if (authOrNull?.currentUser?.uid == uid) {
                         handleFirestoreError(firestoreError ?: error, OperationType.GET, path)
                     }
                     throw error
@@ -144,7 +157,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
     }
 
     override suspend fun updatePreferredAspectRatio(option: AspectRatioOption): Result<Unit> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}"
         return try {
             val uid = requireUid()
             path = "users/$uid"
@@ -165,7 +178,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
 
     override fun observeChatSessions(userId: String): Flow<List<ChatSession>> = flow {
         val uid = userId.takeIf { it.isNotBlank() } ?: return@flow
-        if (Firebase.auth.currentUser?.uid != uid) {
+        if (firestoreOrNull == null || authOrNull?.currentUser?.uid != uid) {
             emit(emptyList())
             return@flow
         }
@@ -189,7 +202,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    if (Firebase.auth.currentUser?.uid == uid) {
+                    if (authOrNull?.currentUser?.uid == uid) {
                         handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
                     }
                     throw error
@@ -199,7 +212,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
 
     override fun observeMessages(userId: String, sessionId: String): Flow<List<ChatMessage>> = flow {
         val uid = userId.takeIf { it.isNotBlank() } ?: return@flow
-        if (Firebase.auth.currentUser?.uid != uid || sessionId.isBlank()) {
+        if (firestoreOrNull == null || authOrNull?.currentUser?.uid != uid || sessionId.isBlank()) {
             emit(emptyList())
             return@flow
         }
@@ -223,7 +236,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    if (Firebase.auth.currentUser?.uid == uid) {
+                    if (authOrNull?.currentUser?.uid == uid) {
                         handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
                     }
                     throw error
@@ -236,7 +249,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
         mode: ChatWorkspaceMode,
         modelUsed: String
     ): Result<String> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}/chatSessions"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/chatSessions"
         return try {
             val uid = requireUid()
             val safeTitle = title.trim().ifBlank { "New Studio Session" }.take(120)
@@ -272,7 +285,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
         newMessageCount: Long,
         updatedTitle: String?
     ): Result<Unit> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}/chatSessions/$sessionId/messages"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/chatSessions/$sessionId/messages"
         return try {
             val uid = requireUid()
             val safeRole = if (role == "model") "model" else "user"
@@ -304,7 +317,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
                 sessionUpdates["modelUsed"] = safeModel
             }
 
-            val batch = db.batch()
+            val batch = requireDb().batch()
             batch.set(msgRef, msgPayload)
             batch.update(sessionsCol(uid).document(sessionId), sessionUpdates)
             batch.commit().await()
@@ -318,7 +331,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
     }
 
     override suspend fun deleteChatSession(sessionId: String): Result<Unit> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}/chatSessions/$sessionId"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/chatSessions/$sessionId"
         return try {
             val uid = requireUid()
             path = "users/$uid/chatSessions/$sessionId"
@@ -327,7 +340,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
             while (true) {
                 val chunk = messagesCol(uid, sessionId).limit(400).get().await()
                 if (chunk.isEmpty) break
-                val msgBatch = db.batch()
+                val msgBatch = requireDb().batch()
                 chunk.documents.forEach { msgBatch.delete(it.reference) }
                 msgBatch.commit().await()
                 if (chunk.size() < 400) break
@@ -344,7 +357,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
 
     override fun observeCreations(userId: String): Flow<List<StudioCreation>> = flow {
         val uid = userId.takeIf { it.isNotBlank() } ?: return@flow
-        if (Firebase.auth.currentUser?.uid != uid) {
+        if (firestoreOrNull == null || authOrNull?.currentUser?.uid != uid) {
             emit(emptyList())
             return@flow
         }
@@ -368,7 +381,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    if (Firebase.auth.currentUser?.uid == uid) {
+                    if (authOrNull?.currentUser?.uid == uid) {
                         handleFirestoreError(firestoreError ?: error, OperationType.LIST, path)
                     }
                     throw error
@@ -390,7 +403,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
         sceneSummaries: List<String>,
         modelUsed: String
     ): Result<String> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}/creations"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/creations"
         return try {
             val uid = requireUid()
             val safeTitle = title.trim().ifBlank { "Untitled Creation" }.take(140)
@@ -433,7 +446,7 @@ class StudioFirestoreRepository(context: Context) : StudioRepository {
     }
 
     override suspend fun deleteCreation(creationId: String): Result<Unit> {
-        var path = "users/${Firebase.auth.currentUser?.uid ?: "unauthenticated"}/creations/$creationId"
+        var path = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/creations/$creationId"
         return try {
             val uid = requireUid()
             path = "users/$uid/creations/$creationId"

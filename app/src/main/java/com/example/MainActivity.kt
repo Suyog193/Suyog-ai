@@ -80,6 +80,7 @@ import com.example.auth.switchGoogleAccount
 import com.example.core.DisplayRefreshRateManager
 import com.example.core.StudioCrashGuard
 import com.example.core.configureAppCheck
+import com.example.core.safeFirebaseAuthOrNull
 import com.example.data.local.GuestQuotaManager
 import com.example.data.local.LocalGuestStudioRepository
 import com.example.data.local.WorkspacePreferencesStore
@@ -107,9 +108,7 @@ import com.example.update.AppSoftwareUpdateManager
 import com.example.update.SemVerComparator
 import com.example.update.SoftwareUpdateUiState
 import com.example.update.StudioNotificationHelper
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -261,7 +260,8 @@ private fun SuyogStudioRoot(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { /* Live install state updates arrive through InstallStateUpdatedListener */ }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val firebaseAuth = remember(context) { safeFirebaseAuthOrNull(context) }
+    var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
     var isSigningOut by remember { mutableStateOf(false) }
     var appLanguage by remember { mutableStateOf(workspacePrefs.getAppLanguage()) }
     var appTheme by remember { mutableStateOf(workspacePrefs.getAppTheme()) }
@@ -472,7 +472,7 @@ private fun SuyogStudioRoot(
     // Fresh users & logged-out users always see Google Sign-In + Guest Mode right after entrance.
     val shouldAttemptSilentRestore = remember {
         AuthStartupRouter.shouldAttemptSilentGoogleRestore(
-            hasActiveFirebaseUser = Firebase.auth.currentUser != null,
+            hasActiveFirebaseUser = firebaseAuth?.currentUser != null,
             hasSavedGoogleAccount = hasSavedGoogleAccount,
             wasExplicitlySignedOut = wasExplicitlySignedOut
         )
@@ -481,7 +481,8 @@ private fun SuyogStudioRoot(
     var isRestoringSession by remember { mutableStateOf(shouldAttemptSilentRestore) }
     var autoRestoreDismissed by remember { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(firebaseAuth) {
+        val authInstance = firebaseAuth ?: return@DisposableEffect onDispose { }
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val user = auth.currentUser
             currentUser = user
@@ -495,9 +496,9 @@ private fun SuyogStudioRoot(
                 )
             }
         }
-        Firebase.auth.addAuthStateListener(listener)
+        authInstance.addAuthStateListener(listener)
         onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+            authInstance.removeAuthStateListener(listener)
         }
     }
 
@@ -530,11 +531,15 @@ private fun SuyogStudioRoot(
         // Brief delay past first frame commit so SurfaceSyncGroup never times out.
         kotlinx.coroutines.delay(150L)
         if (autoRestoreDismissed) return@LaunchedEffect
-        if (Firebase.auth.currentUser != null) {
-            currentUser = Firebase.auth.currentUser
+        if (firebaseAuth?.currentUser != null) {
+            currentUser = firebaseAuth.currentUser
             isGuestMode = false
             isRestoringSession = false
             wasExplicitlySignedOut = false
+            return@LaunchedEffect
+        }
+        if (firebaseAuth == null) {
+            isRestoringSession = false
             return@LaunchedEffect
         }
         attemptAutoSignIn(
@@ -543,7 +548,7 @@ private fun SuyogStudioRoot(
             allowDeviceAccountFallback = true,
             onAuthSuccess = {
                 if (autoRestoreDismissed) return@attemptAutoSignIn
-                val user = Firebase.auth.currentUser
+                val user = firebaseAuth.currentUser
                 if (user != null) {
                     workspacePrefs.saveSignedInAccount(email = user.email, displayName = user.displayName)
                 }
@@ -746,7 +751,7 @@ private fun SuyogStudioRoot(
                                     credentialManager = credentialManager,
                                     scope = scope,
                                     onAccountSwitched = {
-                                        val nextUser = Firebase.auth.currentUser
+                                        val nextUser = firebaseAuth?.currentUser
                                         if (nextUser != null) {
                                             workspacePrefs.saveSignedInAccount(
                                                 email = nextUser.email,
@@ -875,7 +880,7 @@ private fun SuyogStudioRoot(
                                     credentialManager = credentialManager,
                                     scope = scope,
                                     onAuthSuccess = {
-                                        val user = Firebase.auth.currentUser
+                                        val user = firebaseAuth?.currentUser
                                         if (user != null) {
                                             workspacePrefs.saveSignedInAccount(
                                                 email = user.email,
@@ -922,7 +927,7 @@ private fun SuyogStudioRoot(
                             if (desiredTab != null) {
                                 workspacePrefs.saveLastTab(desiredTab)
                             }
-                            val user = Firebase.auth.currentUser
+                            val user = firebaseAuth?.currentUser
                             if (user != null) {
                                 workspacePrefs.saveSignedInAccount(
                                     email = user.email,

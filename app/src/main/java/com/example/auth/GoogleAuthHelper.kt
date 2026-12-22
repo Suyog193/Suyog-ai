@@ -12,6 +12,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.core.safeFirebaseAuthOrNull
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -61,7 +62,12 @@ fun attemptAutoSignIn(
     scope: CoroutineScope,
     allowDeviceAccountFallback: Boolean = true
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val auth = safeFirebaseAuthOrNull(context)
+    if (auth == null) {
+        onUnauthenticated()
+        return
+    }
+    if (auth.currentUser != null) {
         onAuthSuccess()
         return
     }
@@ -150,6 +156,10 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (safeFirebaseAuthOrNull(context) == null) {
+        onAuthError("Google Sign-In is unavailable in this build configuration. Please continue as Guest or rebuild with google-services.json.")
+        return
+    }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {

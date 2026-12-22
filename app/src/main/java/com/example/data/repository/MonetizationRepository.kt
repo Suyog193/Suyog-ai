@@ -6,6 +6,8 @@ import com.example.R
 import com.example.billing.BillingRevenueMath
 import com.example.billing.StudioPlanType
 import com.example.billing.VerifiedPlayPurchase
+import com.example.core.safeFirebaseAuthOrNull
+import com.example.core.safeFirestoreOrNull
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -66,10 +68,18 @@ data class OwnerRevenueSummary(
  */
 class MonetizationRepository(context: Context) {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
-    private val ordersCol = firestore.collection(BILLING_ORDERS_COLLECTION)
+    private val appContext = context.applicationContext
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id)
+    }.getOrDefault("")
+    private val firestore: FirebaseFirestore? by lazy {
+        safeFirestoreOrNull(appContext, databaseId)
+    }
+    private val auth: FirebaseAuth? by lazy {
+        safeFirebaseAuthOrNull(appContext)
+    }
+    private val ordersCol
+        get() = firestore?.collection(BILLING_ORDERS_COLLECTION)
 
     fun observeCurrentUserEntitlement(userId: String): Flow<UserEntitlement> = callbackFlow {
         val safeUid = userId.trim()
@@ -78,7 +88,13 @@ class MonetizationRepository(context: Context) {
             close()
             return@callbackFlow
         }
-        val docRef = firestore.collection(USERS_COLLECTION)
+        val db = firestore
+        if (db == null) {
+            trySend(UserEntitlement())
+            close()
+            return@callbackFlow
+        }
+        val docRef = db.collection(USERS_COLLECTION)
             .document(safeUid)
             .collection(ENTITLEMENTS_COLLECTION)
             .document(CURRENT_ENTITLEMENT_DOC)
@@ -111,7 +127,11 @@ class MonetizationRepository(context: Context) {
      * Safe against duplicate order replays via Firestore document ID `orderId`.
      */
     suspend fun recordVerifiedPurchase(purchase: VerifiedPlayPurchase): Result<Unit> {
-        val currentUser = auth.currentUser
+        val db = firestore
+            ?: return Result.failure(IllegalStateException("Cloud billing sync is unavailable in this build."))
+        val col = ordersCol
+            ?: return Result.failure(IllegalStateException("Cloud billing sync is unavailable in this build."))
+        val currentUser = auth?.currentUser
             ?: return Result.failure(IllegalStateException("Sign in with Google to bind your purchase."))
         val uid = currentUser.uid
         val safeOrderId = purchase.orderId.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(128)
@@ -120,7 +140,7 @@ class MonetizationRepository(context: Context) {
         }
 
         return try {
-            val orderRef = ordersCol.document(safeOrderId)
+            val orderRef = col.document(safeOrderId)
             val existing = runCatching { orderRef.get().await() }.getOrNull()
             if (existing == null || !existing.exists()) {
                 val orderDoc = hashMapOf<String, Any>(
@@ -140,7 +160,7 @@ class MonetizationRepository(context: Context) {
                 orderRef.set(orderDoc).await()
             }
 
-            val entitlementRef = firestore.collection(USERS_COLLECTION)
+            val entitlementRef = db.collection(USERS_COLLECTION)
                 .document(uid)
                 .collection(ENTITLEMENTS_COLLECTION)
                 .document(CURRENT_ENTITLEMENT_DOC)
@@ -183,7 +203,18 @@ class MonetizationRepository(context: Context) {
      */
     fun observeOwnerRevenueSummary(): Flow<OwnerRevenueSummary> = callbackFlow {
         trySend(OwnerRevenueSummary(isLoading = true))
-        val registration = ordersCol
+        val col = ordersCol
+        if (col == null) {
+            trySend(
+                OwnerRevenueSummary(
+                    isLoading = false,
+                    errorMessage = "Cloud billing ledger unavailable in this build."
+                )
+            )
+            awaitClose { }
+            return@callbackFlow
+        }
+        val registration = col
             .orderBy("createdAt", Query.Direction.DESCENDING)
             .limit(200)
             .addSnapshotListener { snapshot, error ->

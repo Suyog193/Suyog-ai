@@ -30,17 +30,42 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare CI Signing & Firebase Resource Fallback
+      - name: Prepare CI Signing & Firebase Configuration
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore -storepass android \
-              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
-              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore -storepass android \
+                -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+                -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
           fi
+
           if [ ! -f app/google-services.json ]; then
-            mkdir -p app/src/main/res/values
-            printf '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n  <string name="default_web_client_id" translatable="false">706091804965-placeholder.apps.googleusercontent.com</string>\n</resources>\n' > app/src/main/res/values/ci_google_services.xml
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              mkdir -p app
+              case "$GOOGLE_SERVICES_JSON" in
+                \{*) printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json ;;
+                *) printf '%s' "$GOOGLE_SERVICES_JSON" | base64 --decode > app/google-services.json ;;
+              esac
+            else
+              echo "::error::Missing app/google-services.json! Commit app/google-services.json or add the GOOGLE_SERVICES_JSON GitHub Actions secret so the APK does not crash on launch."
+              exit 1
+            fi
           fi
+
+      - name: Read app versionName
+        id: version
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="latest"
+          fi
+          echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Build Debug APK
         run: |
@@ -48,19 +73,19 @@ jobs:
           ./gradlew assembleDebug --no-daemon
 
       - name: Prepare APK filename
-        run: cp app/build/outputs/apk/debug/app-debug.apk Suyog-AI-Studio-v3.0.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Suyog-AI-Studio-APK
-          path: Suyog-AI-Studio-v3.0.0.apk
+          path: "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk"
 
       - name: Publish APK to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete apk-latest --yes || true
-          gh release create apk-latest Suyog-AI-Studio-v3.0.0.apk \
-            --title "Suyog AI Studio v3.0.0" \
-            --notes "Automated Android APK build for Suyog AI Studio."
+          gh release create apk-latest "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk" \
+            --title "Suyog AI Studio v${{ steps.version.outputs.name }}" \
+            --notes "Automated Android APK build for Suyog AI Studio v${{ steps.version.outputs.name }}."

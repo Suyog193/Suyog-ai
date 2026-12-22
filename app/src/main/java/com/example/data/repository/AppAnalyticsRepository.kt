@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.core.safeFirestoreOrNull
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -53,9 +54,15 @@ data class OwnerAppAnalytics(
  */
 class AppAnalyticsRepository(context: Context) {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val firestore: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
-    private val installationsCol = firestore.collection(INSTALLATIONS_COLLECTION)
+    private val appContext = context.applicationContext
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id)
+    }.getOrDefault("")
+    private val firestore: FirebaseFirestore? by lazy {
+        safeFirestoreOrNull(appContext, databaseId)
+    }
+    private val installationsCol
+        get() = firestore?.collection(INSTALLATIONS_COLLECTION)
     private val lastHeartbeatRef = AtomicReference<HeartbeatFingerprint?>(null)
 
     suspend fun recordHeartbeat(
@@ -95,7 +102,8 @@ class AppAnalyticsRepository(context: Context) {
             )
         )
 
-        val docRef = installationsCol.document(safeId)
+        val col = installationsCol ?: return
+        val docRef = col.document(safeId)
 
         val updatePayload = hashMapOf<String, Any>(
             "appVersion" to safeVersion,
@@ -172,7 +180,18 @@ class AppAnalyticsRepository(context: Context) {
         latestVersionProvider: () -> String = { "" }
     ): Flow<OwnerAppAnalytics> = callbackFlow {
         trySend(OwnerAppAnalytics(isLoading = true))
-        val registration = installationsCol.addSnapshotListener { snapshot, error ->
+        val col = installationsCol
+        if (col == null) {
+            trySend(
+                OwnerAppAnalytics(
+                    isLoading = false,
+                    errorMessage = "Cloud sync unavailable in this build."
+                )
+            )
+            awaitClose { }
+            return@callbackFlow
+        }
+        val registration = col.addSnapshotListener { snapshot, error ->
             if (error != null) {
                 Log.w(TAG, "Owner analytics listener error: ${error.message}")
                 trySend(

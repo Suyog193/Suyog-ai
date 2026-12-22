@@ -3,10 +3,10 @@ package com.example.update
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.core.safeFirebaseAuthOrNull
+import com.example.core.safeFirestoreOrNull
 import com.example.data.model.AppSmoothnessMode
 import com.example.data.model.AppThemePreset
-import com.google.firebase.Firebase
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -15,6 +15,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -27,30 +28,38 @@ private const val TAG = "CentralUpdateRepo"
  */
 class CentralUpdateRepository(context: Context) {
 
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
-        context.applicationContext.getString(R.string.firestore_database_id)
-    )
+    private val appContext = context.applicationContext
+    private val databaseId: String = runCatching {
+        appContext.getString(R.string.firestore_database_id)
+    }.getOrDefault("")
+    private val db: FirebaseFirestore? by lazy {
+        safeFirestoreOrNull(appContext, databaseId)
+    }
 
     private val configDocRef
-        get() = db.collection("appConfig").document("softwareUpdate")
+        get() = db?.collection("appConfig")?.document("softwareUpdate")
 
-    fun observeCentralConfig(): Flow<CentralSoftwareUpdateConfig?> =
-        configDocRef.snapshots()
+    fun observeCentralConfig(): Flow<CentralSoftwareUpdateConfig?> {
+        val ref = configDocRef ?: return emptyFlow()
+        return ref.snapshots()
             .map { snapshot -> parseSnapshot(snapshot) }
             .catch { err ->
                 Log.w(TAG, "Central update listener paused: ${err.message}")
             }
+    }
 
     suspend fun fetchCentralConfig(forceServer: Boolean = false): Result<CentralSoftwareUpdateConfig?> {
+        val ref = configDocRef
+            ?: return Result.failure(IllegalStateException("Cloud update service unavailable in this build."))
         return try {
             val snap = if (forceServer) {
                 try {
-                    configDocRef.get(Source.SERVER).await()
+                    ref.get(Source.SERVER).await()
                 } catch (_: Exception) {
-                    configDocRef.get().await()
+                    ref.get().await()
                 }
             } else {
-                configDocRef.get().await()
+                ref.get().await()
             }
             Result.success(parseSnapshot(snap))
         } catch (e: CancellationException) {
@@ -65,8 +74,10 @@ class CentralUpdateRepository(context: Context) {
         request: PublishReleaseRequest,
         existingConfig: CentralSoftwareUpdateConfig?
     ): Result<CentralSoftwareUpdateConfig> {
+        val ref = configDocRef
+            ?: return Result.failure(IllegalStateException("Cloud update service unavailable in this build."))
         return try {
-            val user = Firebase.auth.currentUser
+            val user = safeFirebaseAuthOrNull(appContext)?.currentUser
                 ?: return Result.failure(IllegalStateException("Admin Google Sign-In required to publish updates."))
             if (!SemVerComparator.isVerifiedOwnerAdmin(user.email, user.isEmailVerified)) {
                 return Result.failure(SecurityException("Only the authorized app administrator can publish releases."))
@@ -137,8 +148,8 @@ class CentralUpdateRepository(context: Context) {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            configDocRef.set(payload).await()
-            val verifiedSnap = configDocRef.get(Source.SERVER).await()
+            ref.set(payload).await()
+            val verifiedSnap = ref.get(Source.SERVER).await()
             val parsed = parseSnapshot(verifiedSnap)
                 ?: throw IllegalStateException("Release saved, but server verification returned invalid data.")
             Result.success(parsed)
