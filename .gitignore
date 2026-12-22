@@ -15,5 +15,8 @@
 .cxx
 local.properties
 .env
+.env*
+node_modules/
 debug.keystore
+*.jks
 *-debug.log

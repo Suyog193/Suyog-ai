@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK & Play Store AAB
 
 on:
   workflow_dispatch:
@@ -34,6 +34,7 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
@@ -43,6 +44,10 @@ jobs:
                 -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
                 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
+          fi
+
+          if [ ! -f my-upload-key.jks ] && [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
           fi
 
           if [ ! -f app/google-services.json ]; then
@@ -72,20 +77,35 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare APK filename
-        run: cp app/build/outputs/apk/debug/app-debug.apk "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk"
+      - name: Build Play Store Release AAB
+        if: env.HAS_RELEASE_KEY == 'true'
+        env:
+          HAS_RELEASE_KEY: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' && secrets.RELEASE_STORE_PASSWORD != '' && secrets.RELEASE_KEY_PASSWORD != '' }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          ./gradlew bundleRelease --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Prepare Release Files
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk"
+          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab "dist/Suyog-AI-Studio-v${{ steps.version.outputs.name }}-playstore.aab"
+          fi
+
+      - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Suyog-AI-Studio-APK
-          path: "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk"
+          name: Suyog-AI-Studio-Build
+          path: dist/*
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK & Play Store AAB to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete apk-latest --yes || true
-          gh release create apk-latest "Suyog-AI-Studio-v${{ steps.version.outputs.name }}.apk" \
+          gh release create apk-latest dist/* \
             --title "Suyog AI Studio v${{ steps.version.outputs.name }}" \
-            --notes "Automated Android APK build for Suyog AI Studio v${{ steps.version.outputs.name }}."
+            --notes "Automated Android APK & Play Store Release AAB build for Suyog AI Studio v${{ steps.version.outputs.name }}."
