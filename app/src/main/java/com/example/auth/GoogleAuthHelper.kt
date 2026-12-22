@@ -223,8 +223,35 @@ fun onGoogleSignInClicked(
                 onAuthSuccess()
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val rawMsg = e.message.orEmpty().lowercase()
+            val isConfigOrSilentCancel = rawMsg.contains("28444") ||
+                rawMsg.contains("developer console") ||
+                rawMsg.contains("not set up") ||
+                rawMsg.contains("misconfigured") ||
+                rawMsg.contains("reauth") ||
+                rawMsg.contains("cannot find") ||
+                rawMsg.contains("failed") ||
+                rawMsg.contains("error") ||
+                rawMsg.contains("unknown")
+            if (isConfigOrSilentCancel) {
+                Log.w(TAG, "Credential Manager cancelled/misconfigured (${e.message}); launching Firebase Google OAuth fallback.")
+                try {
+                    signInWithGoogleWebOAuth(activity, auth)
+                    onAuthSuccess()
+                } catch (oauthErr: CancellationException) {
+                    throw oauthErr
+                } catch (oauthErr: Exception) {
+                    if (isWebFlowCancelled(oauthErr)) {
+                        onAuthCancelled()
+                    } else {
+                        Log.e(TAG, "Google OAuth fallback failed", oauthErr)
+                        onAuthError(formatAuthError(oauthErr))
+                    }
+                }
+            } else {
+                Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialException) {
