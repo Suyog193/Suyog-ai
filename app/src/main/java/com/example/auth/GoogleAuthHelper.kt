@@ -9,6 +9,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
@@ -18,7 +19,10 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +39,30 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun isWebFlowCancelled(error: Exception): Boolean {
+    val code = (error as? FirebaseAuthException)?.errorCode.orEmpty()
+    if (code == "ERROR_WEB_CONTEXT_CANCELED" || code == "ERROR_USER_CANCELLED") return true
+    val msg = error.message.orEmpty().lowercase()
+    return msg.contains("web_context_canceled") ||
+        msg.contains("cancelled by the user") ||
+        msg.contains("canceled by the user")
+}
+
+private suspend fun signInWithGoogleWebOAuth(
+    activity: Activity,
+    auth: FirebaseAuth
+) {
+    val provider = OAuthProvider.newBuilder("google.com")
+        .addCustomParameter("prompt", "select_account")
+        .build()
+    val pending = auth.pendingAuthResult
+    if (pending != null) {
+        pending.await()
+    } else {
+        auth.startActivityForSignInWithProvider(activity, provider).await()
+    }
 }
 
 private fun formatAuthError(error: Exception): String = when (error) {
@@ -94,7 +122,7 @@ fun attemptAutoSignIn(
         val cred = response?.credential
         if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
             val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-            Firebase.auth.signInWithCredential(
+            auth.signInWithCredential(
                 GoogleAuthProvider.getCredential(token, null)
             ).await()
             return true
@@ -146,7 +174,11 @@ fun attemptAutoSignIn(
 }
 
 /**
- * Interactive "Continue with Google" flow using GetSignInWithGoogleOption (one option per request).
+ * Interactive "Continue with Google" flow:
+ * 1) Tries Android Credential Manager (`GetSignInWithGoogleOption`).
+ * 2) If Credential Manager cannot complete (e.g., SHA-1 mismatch or missing Play Services credentials
+ *    in a sideloaded APK), automatically falls back to Firebase Auth OAuth web flow (`google.com`)
+ *    so users can sign in cleanly on any Android device.
  */
 fun onGoogleSignInClicked(
     context: Context,
@@ -156,7 +188,8 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
 ) {
-    if (safeFirebaseAuthOrNull(context) == null) {
+    val auth = safeFirebaseAuthOrNull(context)
+    if (auth == null) {
         onAuthError("Google Sign-In is unavailable in this build configuration. Please continue as Guest or rebuild with google-services.json.")
         return
     }
@@ -171,27 +204,44 @@ fun onGoogleSignInClicked(
         .addCredentialOption(signInOption)
         .build()
     scope.launch {
+        val activity = context.findActivity()
+            ?: run {
+                onAuthError("Unable to locate foreground Activity for Google Sign-In.")
+                return@launch
+            }
         try {
-            val activity = context.findActivity()
-                ?: run {
-                    onAuthError("Unable to locate foreground Activity for Google Sign-In.")
-                    return@launch
-                }
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(
+                auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 onAuthSuccess()
             } else {
-                onAuthError("Unexpected credential type returned by Google Sign-In.")
+                Log.w(TAG, "Unexpected Credential Manager credential type; using OAuth web fallback.")
+                signInWithGoogleWebOAuth(activity, auth)
+                onAuthSuccess()
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialException) {
+            Log.w(TAG, "Credential Manager failed (${e.javaClass.simpleName}: ${e.message}); launching Firebase Google OAuth fallback.")
+            try {
+                signInWithGoogleWebOAuth(activity, auth)
+                onAuthSuccess()
+            } catch (oauthErr: CancellationException) {
+                throw oauthErr
+            } catch (oauthErr: Exception) {
+                if (isWebFlowCancelled(oauthErr)) {
+                    onAuthCancelled()
+                } else {
+                    Log.e(TAG, "Google OAuth fallback failed", oauthErr)
+                    onAuthError(formatAuthError(oauthErr))
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Google Sign-In failed", e)
             onAuthError(formatAuthError(e))
@@ -210,6 +260,11 @@ fun switchGoogleAccount(
     onAccountSwitched: () -> Unit,
     onSwitchError: (String) -> Unit
 ) {
+    val auth = safeFirebaseAuthOrNull(context)
+    if (auth == null) {
+        onSwitchError("Google Sign-In is unavailable in this build configuration.")
+        return
+    }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
@@ -222,12 +277,12 @@ fun switchGoogleAccount(
         .build()
 
     scope.launch {
+        val activity = context.findActivity()
+            ?: run {
+                onSwitchError("Unable to locate foreground Activity for account switching.")
+                return@launch
+            }
         try {
-            val activity = context.findActivity()
-                ?: run {
-                    onSwitchError("Unable to locate foreground Activity for account switching.")
-                    return@launch
-                }
             try {
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (clearErr: Exception) {
@@ -236,17 +291,31 @@ fun switchGoogleAccount(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(
+                auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 onAccountSwitched()
             } else {
-                onSwitchError("Unexpected credential returned while switching account.")
+                signInWithGoogleWebOAuth(activity, auth)
+                onAccountSwitched()
             }
         } catch (_: GetCredentialCancellationException) {
             // User dismissed the account picker; keep existing active session untouched.
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialException) {
+            Log.w(TAG, "Account switch Credential Manager failed (${e.javaClass.simpleName}); using Firebase Google OAuth fallback.")
+            try {
+                signInWithGoogleWebOAuth(activity, auth)
+                onAccountSwitched()
+            } catch (oauthErr: CancellationException) {
+                throw oauthErr
+            } catch (oauthErr: Exception) {
+                if (!isWebFlowCancelled(oauthErr)) {
+                    Log.e(TAG, "Account switch OAuth fallback failed", oauthErr)
+                    onSwitchError(formatAuthError(oauthErr))
+                }
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Account switch failed", e)
             onSwitchError(formatAuthError(e))
@@ -270,7 +339,7 @@ fun signOut(
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
