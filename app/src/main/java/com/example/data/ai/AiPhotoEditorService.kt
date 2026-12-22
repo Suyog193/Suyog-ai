@@ -161,14 +161,14 @@ class AiPhotoEditorService(
                 if (decoded != null) {
                     return@withContext AiPhotoEditResult(
                         bitmap = decoded,
-                        engineUsed = "AI Photo Editor API (${tool.titleEn})",
+                        engineUsed = "HD Photo Studio (${tool.titleEn})",
                         isTransparentCutout = tool == AiPhotoEditorTool.REMOVE_BACKGROUND
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Custom FastAPI photo editor unavailable, using native AI engine: ${e.message}")
+                Log.w(TAG, "Custom photo editor unavailable, using native engine: ${e.message}")
             }
         }
 
@@ -178,7 +178,7 @@ class AiPhotoEditorService(
                 val cutout = removeBackgroundToTransparentPng(sourceBitmap)
                 AiPhotoEditResult(
                     bitmap = cutout,
-                    engineUsed = "On-Device Transparent Cutout",
+                    engineUsed = "Clean Cutout",
                     isTransparentCutout = true
                 )
             }
@@ -188,18 +188,18 @@ class AiPhotoEditorService(
                     "Improve sharpness, details, clarity, lighting balance, and reduce noise while keeping the exact same subject and photo composition."
                 }
                 try {
-                    val (editedBmp, engineLabel) = geminiService.editGalleryPhotoStrictly(
+                    val (editedBmp, _) = geminiService.editGalleryPhotoStrictly(
                         referenceBitmap = sourceBitmap,
                         editInstruction = prompt,
                         aspectRatio = closestAspect(sourceBitmap)
                     )
-                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "AI Photo Enhancer · $engineLabel")
+                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "HD Photo Studio")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     val localEnhanced = LocalGalleryPhotoEditor.tryLocalEdit(sourceBitmap, "enhance hd")
                         ?: throw IllegalStateException("Photo enhancement failed. Please try again.")
-                    AiPhotoEditResult(bitmap = localEnhanced.bitmap, engineUsed = localEnhanced.label)
+                    AiPhotoEditResult(bitmap = localEnhanced.bitmap, engineUsed = "HD Clarity Studio")
                 }
             }
 
@@ -208,22 +208,22 @@ class AiPhotoEditorService(
                     "Preserve the person's exact identity, face, pose, clothing, and appearance. " +
                     "Match realistic lighting, perspective, and natural shadows."
                 try {
-                    val (editedBmp, engineLabel) = geminiService.editGalleryPhotoStrictly(
+                    val (editedBmp, _) = geminiService.editGalleryPhotoStrictly(
                         referenceBitmap = sourceBitmap,
                         editInstruction = editPrompt,
                         aspectRatio = closestAspect(sourceBitmap)
                     )
-                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "AI Background Studio · $engineLabel")
+                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "Background Studio")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     val localFallback = LocalGalleryPhotoEditor.tryLocalEdit(sourceBitmap, cleanInput)
+                        ?: LocalGalleryPhotoEditor.trySmartMoodBackdrop(sourceBitmap, cleanInput)
                     if (localFallback != null) {
-                        AiPhotoEditResult(bitmap = localFallback.bitmap, engineUsed = localFallback.label)
+                        AiPhotoEditResult(bitmap = localFallback.bitmap, engineUsed = "Smart Backdrop Studio")
                     } else {
                         throw IllegalStateException(
-                            "Could not replace background right now. Please check your internet connection and retry.",
-                            e
+                            "Could not replace background right now. Please try again."
                         )
                     }
                 }
@@ -232,23 +232,49 @@ class AiPhotoEditorService(
             AiPhotoEditorTool.ADD_OBJECT -> {
                 val editPrompt = "Add the following object realistically to the image: $cleanInput. " +
                     "Preserve all unrelated people, faces, background, and photo details naturally."
-                val (editedBmp, engineLabel) = geminiService.editGalleryPhotoStrictly(
-                    referenceBitmap = sourceBitmap,
-                    editInstruction = editPrompt,
-                    aspectRatio = closestAspect(sourceBitmap)
-                )
-                AiPhotoEditResult(bitmap = editedBmp, engineUsed = "AI Magic Add · $engineLabel")
+                try {
+                    val (editedBmp, _) = geminiService.editGalleryPhotoStrictly(
+                        referenceBitmap = sourceBitmap,
+                        editInstruction = editPrompt,
+                        aspectRatio = closestAspect(sourceBitmap)
+                    )
+                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "Photo Edit Studio")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw IllegalStateException(
+                        "Adding new objects needs an active connection right now. Please try again shortly, or try Replace BG / Remove BG / Enhance HD."
+                    )
+                }
             }
 
             AiPhotoEditorTool.REMOVE_OBJECT -> {
                 val editPrompt = "Remove this object from the image: $cleanInput. " +
                     "Naturally reconstruct the area behind it while keeping all other people and details unchanged."
-                val (editedBmp, engineLabel) = geminiService.editGalleryPhotoStrictly(
-                    referenceBitmap = sourceBitmap,
-                    editInstruction = editPrompt,
-                    aspectRatio = closestAspect(sourceBitmap)
-                )
-                AiPhotoEditResult(bitmap = editedBmp, engineUsed = "AI Magic Eraser · $engineLabel")
+                try {
+                    val (editedBmp, _) = geminiService.editGalleryPhotoStrictly(
+                        referenceBitmap = sourceBitmap,
+                        editInstruction = editPrompt,
+                        aspectRatio = closestAspect(sourceBitmap)
+                    )
+                    AiPhotoEditResult(bitmap = editedBmp, engineUsed = "Clean Background Studio")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    val localFallback = if (cleanInput.contains("background", ignoreCase = true) ||
+                        cleanInput.contains("bg", ignoreCase = true) ||
+                        cleanInput.contains("बैकग्राउंड")
+                    ) {
+                        LocalGalleryPhotoEditor.tryLocalEdit(sourceBitmap, "clean white background")
+                    } else null
+                    if (localFallback != null) {
+                        AiPhotoEditResult(bitmap = localFallback.bitmap, engineUsed = "Clean Background Studio")
+                    } else {
+                        throw IllegalStateException(
+                            "Erasing specific objects needs an active connection right now. Please try again shortly, or use Remove BG / Replace BG."
+                        )
+                    }
+                }
             }
         }
     }

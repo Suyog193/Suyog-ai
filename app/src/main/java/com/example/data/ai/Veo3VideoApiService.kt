@@ -138,10 +138,10 @@ object Veo3VideoApiService {
                 .put("resolution", veoResolution)
                 .put("generate_audio", generateAudio)
 
-            onStatusUpdate("Submitting Google Flow (Veo 3.1) smooth video + clear audio job…")
+            onStatusUpdate("Submitting smooth HD video + clear audio job…")
             val queueRaw = httpPostJson(VEO3_QUEUE_ENDPOINT, payload.toString(), headers)
             val queueInfo = parseQueueSubmission(queueRaw)
-                ?: throw IllegalStateException("Google Flow (Veo 3.1) queue did not return status/response URLs.")
+                ?: throw IllegalStateException("Video queue did not return status/response URLs.")
 
             // Poll queue status until COMPLETED
             var polls = 0
@@ -152,23 +152,23 @@ object Veo3VideoApiService {
                 val status = parseQueueStatus(statusRaw)
                 when (status) {
                     "COMPLETED" -> break
-                    "FAILED", "CANCELLED" -> throw IllegalStateException("Google Flow (Veo 3.1) generation failed ($status).")
-                    else -> onStatusUpdate("Google Flow rendering smooth video + clear audio ($status)…")
+                    "FAILED", "CANCELLED" -> throw IllegalStateException("Video generation failed ($status).")
+                    else -> onStatusUpdate("Rendering smooth video + clear audio ($status)…")
                 }
             }
 
-            onStatusUpdate("Downloading Google Flow (Veo 3.1) HD MP4 with studio audio…")
+            onStatusUpdate("Downloading smooth HD MP4 with studio audio…")
             val resultRaw = httpGetJson(queueInfo.responseUrl, headers)
             val videoUrl = extractSafeVideoUrl(resultRaw)
-                ?: throw IllegalStateException("Google Flow (Veo 3.1) did not return a downloadable HTTPS video URL.")
+                ?: throw IllegalStateException("Video server did not return a downloadable HTTPS URL.")
 
             val outDir = File(context.cacheDir, "studio_exports").apply { mkdirs() }
-            val outFile = File(outDir, "suyog_flow_veo3_${System.currentTimeMillis()}.mp4")
+            val outFile = File(outDir, "suyog_video_${System.currentTimeMillis()}.mp4")
             downloadVideoFile(videoUrl, outFile)
 
             Veo3VideoResult(
                 mp4File = outFile,
-                engineLabel = "Google Flow · Veo 3.1 ($veoResolution · Smooth Motion + Native Audio)"
+                engineLabel = "AI Video HD ($veoResolution · Smooth Motion + Clear Audio)"
             )
         }
     }

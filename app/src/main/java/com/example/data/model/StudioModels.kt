@@ -201,40 +201,31 @@ enum class ThirdPartyImageEngine(
     val labelHi: String,
     val modelTag: String
 ) {
-    ADOBE_FIREFLY_ULTRA(
-        wireValue = "ADOBE_FIREFLY_ULTRA",
-        labelEn = "Adobe Firefly Ultra",
-        labelHi = "Adobe Firefly अल्ट्रा",
-        modelTag = "adobe-firefly-v3-ultra"
+    AUTO(
+        wireValue = "AUTO",
+        labelEn = "Auto HD",
+        labelHi = "ऑटो HD",
+        modelTag = "studio-auto-hd"
     ),
-    AUTO_UNLIMITED(
-        wireValue = "AUTO_UNLIMITED",
-        labelEn = "Auto Ultra (Firefly + FLUX)",
-        labelHi = "ऑटो अल्ट्रा (Firefly + FLUX)",
-        modelTag = "auto-firefly-flux-ultra"
+    GOOGLE_IMAGE(
+        wireValue = "GOOGLE_IMAGE",
+        labelEn = "Studio Mode 1",
+        labelHi = "स्टूडियो मोड 1",
+        modelTag = "studio-mode-1"
     ),
-    POLLINATIONS_FLUX(
-        wireValue = "POLLINATIONS_FLUX",
-        labelEn = "FLUX Pro",
-        labelHi = "FLUX प्रो",
-        modelTag = "pollinations-flux"
-    ),
-    POLLINATIONS_TURBO(
-        wireValue = "POLLINATIONS_TURBO",
-        labelEn = "Turbo Fast",
-        labelHi = "टर्बो फ़ास्ट",
-        modelTag = "pollinations-turbo"
-    ),
-    AI_HORDE_SDXL(
-        wireValue = "AI_HORDE_SDXL",
-        labelEn = "AI Horde SDXL",
-        labelHi = "AI हॉर्डी SDXL",
-        modelTag = "aihorde-sdxl"
+    OPENAI_IMAGE(
+        wireValue = "OPENAI_IMAGE",
+        labelEn = "Studio Mode 2",
+        labelHi = "स्टूडियो मोड 2",
+        modelTag = "studio-mode-2"
     );
 
     companion object {
-        fun fromWire(raw: String?): ThirdPartyImageEngine =
-            entries.firstOrNull { it.wireValue.equals(raw, ignoreCase = true) } ?: AUTO_UNLIMITED
+        fun fromWire(raw: String?): ThirdPartyImageEngine = when (raw?.trim()?.uppercase()) {
+            "GOOGLE_IMAGE", "MODE_1" -> GOOGLE_IMAGE
+            "OPENAI_IMAGE", "MODE_2" -> OPENAI_IMAGE
+            else -> AUTO
+        }
     }
 }
 
@@ -247,23 +238,23 @@ enum class VideoGenerationEngine(
 ) {
     GOOGLE_FLOW(
         wireValue = "GOOGLE_FLOW",
-        labelEn = "Google Flow (Veo 3.1)",
-        labelHi = "गूगल फ्लो (Veo 3.1)",
-        subtitleEn = "Smooth 1080p AI video with native dialogue, SFX & clear stereo audio via Google Flow / Veo 3.1 (requires FAL_API_KEY in Secrets; auto-falls back to YouTube Studio if missing).",
-        subtitleHi = "गूगल फ्लो / Veo 3.1 से स्मूथ 1080p वीडियो + साफ़ डायलॉग और म्यूज़िक (Secrets में FAL_API_KEY ज़रूरी; न होने पर यूट्यूब स्टूडियो से ऑटो रेंडर)।"
+        labelEn = "Studio Mode 1",
+        labelHi = "स्टूडियो मोड 1",
+        subtitleEn = "Smooth 1080p HD video with natural dialogue and clear stereo audio.",
+        subtitleHi = "स्मूथ 1080p HD वीडियो, साफ़ डायलॉग और स्टीरियो ऑडियो।"
     ),
     YOUTUBE_ENGINE(
         wireValue = "YOUTUBE_ENGINE",
-        labelEn = "YouTube Studio Engine",
-        labelHi = "यूट्यूब स्टूडियो इंजन",
-        subtitleEn = "Note: YouTube has no public AI video-gen API. Renders ultra-smooth 30 FPS Shorts (9:16) / HD (16:9) MP4 on-device with crisp multi-voice dialogue & auto-ducked stereo BGM, plus 1-tap YouTube upload.",
-        subtitleHi = "नोट: YouTube कोई पब्लिक AI वीडियो API नहीं देता। यह इंजन डिवाइस पर 30 FPS स्मूथ Shorts/HD MP4 + साफ़ डायलॉग व BGM बनाकर सीधे YouTube अपलोड खोलता है।"
+        labelEn = "Studio Mode 2",
+        labelHi = "स्टूडियो मोड 2",
+        subtitleEn = "Smooth 30 FPS HD MP4 rendered on-device with crisp dialogue and auto-ducked background music.",
+        subtitleHi = "डिवाइस पर 30 FPS स्मूथ HD MP4, साफ़ डायलॉग और ऑटो-डक्ड बैकग्राउंड म्यूज़िक।"
     );
 
     companion object {
         fun fromWire(raw: String?): VideoGenerationEngine = when (raw?.trim()?.uppercase()) {
-            "YOUTUBE", "YOUTUBE_ENGINE", "UNLIMITED_STUDIO" -> YOUTUBE_ENGINE
-            "GOOGLE_FLOW", "FLOW", "VEO_3_ULTRA", "VEO3", "AUTO_ULTIMATE" -> GOOGLE_FLOW
+            "YOUTUBE", "YOUTUBE_ENGINE", "UNLIMITED_STUDIO", "MODE_2" -> YOUTUBE_ENGINE
+            "GOOGLE_FLOW", "FLOW", "VEO_3_ULTRA", "VEO3", "AUTO_ULTIMATE", "MODE_1" -> GOOGLE_FLOW
             else -> GOOGLE_FLOW
         }
     }
@@ -442,15 +433,15 @@ enum class ImageSpeedMode(
         wireValue = "FAST",
         labelEn = "Fast (~5s)",
         labelHi = "फ़ास्ट (~5s)",
-        hintEn = "Lowest latency · Turbo engine · Instant display + async QC",
-        hintHi = "सबसे तेज़ · टर्बो इंजन · तुरंत रिज़ल्ट + बैकग्राउंड QC"
+        hintEn = "Lowest latency · Instant display + async QC",
+        hintHi = "सबसे तेज़ · तुरंत रिज़ल्ट + बैकग्राउंड QC"
     ),
     BALANCED(
         wireValue = "BALANCED",
         labelEn = "Balanced",
         labelHi = "बैलेंस्ड",
-        hintEn = "Fast FLUX/Firefly speed + subject lock + async Vision QC",
-        hintHi = "तेज़ FLUX/Firefly + सब्जेक्ट लॉक + स्मार्ट QC"
+        hintEn = "Fast HD speed + subject lock + async QC",
+        hintHi = "तेज़ HD स्पीड + सब्जेक्ट लॉक + स्मार्ट QC"
     ),
     HIGH_QUALITY(
         wireValue = "HIGH_QUALITY",
@@ -581,7 +572,7 @@ enum class VideoDurationTarget(
     val sceneCount: Int,
     val secondsPerScene: Int
 ) {
-    TURBO_6S("6S", "6s · Turbo", "6s · टर्बो", 2, 3),
+    TURBO_6S("6S", "6s · Quick", "6s · तेज़", 2, 3),
     FAST_9S("9S", "9s · Fast", "9s · तेज़", 3, 3),
     QUICK_16S("16S", "16s · 4 shots", "16s · 4 सीन", 4, 4),
     STANDARD_32S("32S", "32s · 8 shots", "32s · 8 सीन", 8, 4),

@@ -1,18 +1,15 @@
 package com.example.data.ai
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
-import android.util.Base64
 import android.util.Log
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.get
 import androidx.core.graphics.scale
-import com.example.BuildConfig
 import com.example.data.model.AppLanguage
 import com.example.data.model.AspectRatioOption
 import com.example.data.model.BgmMood
@@ -30,31 +27,12 @@ import com.example.data.model.VoiceTone
 import com.example.data.research.VisualReferenceSearchService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import kotlin.math.abs
-import kotlin.random.Random
 
-private const val TAG = "ThirdPartyMediaAi"
-private const val CONNECT_TIMEOUT_MS = 8_000
-private const val READ_TIMEOUT_MS = 22_000
-private const val MAX_IMAGE_BYTES = 16 * 1024 * 1024 // 16 MB safety cap
-private const val MAX_TEXT_BYTES = 1 * 1024 * 1024 // 1 MB safety cap
+private const val TAG = "MediaAiService"
 
 data class ThirdPartyImageResult(
     val bitmap: Bitmap,
@@ -62,50 +40,31 @@ data class ThirdPartyImageResult(
 )
 
 /**
- * 100% Third-Party Unlimited AI Photo & Video Generation Engine.
- * Uses ZERO Gemini, ZERO ChatGPT/OpenAI, and ZERO Firebase AI Logic calls for image/video creation.
+ * Clean image generation & visual direction gateway using ONLY:
+ * 1. Google image generation (`GeminiAiService` via Firebase AI Logic — no API key needed).
+ * 2. OpenAI/ChatGPT image generation (`OpenAiImageApiService` via `BuildConfig.OPENAI_API_KEY`).
  *
- * Image Generation Backends:
- * 1. Pollinations FLUX (`https://image.pollinations.ai/prompt/...`, model=flux)
- * 2. Pollinations Turbo (`https://image.pollinations.ai/prompt/...`, model=turbo)
- * 3. AI Horde Open Crowdsourced Cluster (`https://aihorde.net/api/v2/generate/async`, Stable Diffusion XL / FLUX)
- *
- * Storyboard & Prompt Direction:
- * - Pollinations Open Text Gateway (`https://text.pollinations.ai/openai`) with deterministic cinematic fallback.
+ * All previous third-party image clusters (Pollinations FLUX/Turbo, AI Horde SDXL, Adobe Firefly)
+ * have been completely removed. All returned UI labels are neutral with zero provider names.
  */
-class ThirdPartyMediaAiService {
+class ThirdPartyMediaAiService(
+    private val geminiAiService: GeminiAiService = GeminiAiService()
+) {
 
-    private val pollinationsKey: String?
-        get() {
-            val raw = BuildConfig.POLLINATIONS_API_KEY.trim()
-            return if (raw.isEmpty() || raw.endsWith("_DEFAULT_VALUE")) null else raw
-        }
-
-    /**
-     * Generates a studio-grade original AI photo using ONLY unlimited third-party image clusters.
-     * In AUTO_UNLIMITED mode, races Pollinations FLUX vs Pollinations Turbo in parallel with zero-latency
-     * local studio prompt crafting (no slow remote LLM rewrite) so sharp photos return in ~3–5 seconds!
-     */
     suspend fun generateImage(
         prompt: String,
         aspectRatio: AspectRatioOption,
         resolution: ImageResolutionOption = ImageResolutionOption.SIZE_1K,
-        engine: ThirdPartyImageEngine = ThirdPartyImageEngine.AUTO_UNLIMITED,
+        engine: ThirdPartyImageEngine = ThirdPartyImageEngine.AUTO,
         referenceBitmap: Bitmap? = null,
         continuitySeed: Int? = null,
         fastVideoMode: Boolean = false
     ): ThirdPartyImageResult = withContext(Dispatchers.IO) {
-        val (baseW, baseH) = if (fastVideoMode) {
-            fastVideoFrameDimensionsFor(aspectRatio)
-        } else {
-            baseDimensionsFor(aspectRatio)
-        }
         val (targetW, targetH) = if (fastVideoMode) {
-            baseW to baseH
+            fastVideoFrameDimensionsFor(aspectRatio)
         } else {
             targetDimensionsFor(aspectRatio, resolution)
         }
-        val seed = continuitySeed ?: Random.nextInt(10_000, 9_999_999)
 
         val enrichedPrompt = buildStudioPhotoPrompt(
             rawPrompt = prompt,
@@ -116,90 +75,28 @@ class ThirdPartyMediaAiService {
             }
         )
 
-        // 1. Prioritize Adobe Firefly Services API v3 Ultra whenever configured for ADOBE_FIREFLY_ULTRA or AUTO_UNLIMITED
-        if (engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA ||
-            (engine == ThirdPartyImageEngine.AUTO_UNLIMITED && !fastVideoMode)
-        ) {
-            try {
-                val firefly = AdobeFireflyService.generateImageOrNull(
-                    prompt = enrichedPrompt,
-                    aspectRatio = aspectRatio
-                )
-                if (firefly != null) {
-                    val polished = polishAndScaleBitmap(firefly.bitmap, targetW, targetH, applyClarity = false)
-                    return@withContext ThirdPartyImageResult(
-                        bitmap = polished,
-                        engineLabel = firefly.engineLabel
+        val providerOrder = when (engine) {
+            ThirdPartyImageEngine.GOOGLE_IMAGE -> listOf(
+                ThirdPartyImageEngine.GOOGLE_IMAGE,
+                ThirdPartyImageEngine.OPENAI_IMAGE
+            )
+            ThirdPartyImageEngine.OPENAI_IMAGE -> listOf(
+                ThirdPartyImageEngine.OPENAI_IMAGE,
+                ThirdPartyImageEngine.GOOGLE_IMAGE
+            )
+            ThirdPartyImageEngine.AUTO -> {
+                if (OpenAiImageApiService.isConfigured) {
+                    listOf(
+                        ThirdPartyImageEngine.OPENAI_IMAGE,
+                        ThirdPartyImageEngine.GOOGLE_IMAGE
+                    )
+                } else {
+                    listOf(
+                        ThirdPartyImageEngine.GOOGLE_IMAGE,
+                        ThirdPartyImageEngine.OPENAI_IMAGE
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Adobe Firefly v3 Ultra unavailable (${e.message}); falling back to FLUX/Turbo", e)
             }
-        }
-
-        // Fast quality-aware parallel race when AUTO_UNLIMITED or ADOBE_FIREFLY_ULTRA fallback runs (~3-5s turnaround)
-        if (engine == ThirdPartyImageEngine.AUTO_UNLIMITED ||
-            engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA
-        ) {
-            val raced = racePollinationsFluxAndTurbo(
-                prompt = enrichedPrompt,
-                width = baseW,
-                height = baseH,
-                seed = seed,
-                preferSpeedForVideo = fastVideoMode
-            )
-            if (raced != null) {
-                val polished = polishAndScaleBitmap(raced.bitmap, targetW, targetH, applyClarity = !fastVideoMode)
-                val label = if (engine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA && !AdobeFireflyService.isConfigured) {
-                    "${raced.engineLabel} · Firefly Fallback"
-                } else {
-                    raced.engineLabel
-                }
-                return@withContext ThirdPartyImageResult(
-                    bitmap = polished,
-                    engineLabel = label
-                )
-            }
-            // Fallback to AI Horde if both Pollinations endpoints are temporarily busy
-            val horde = fetchAiHordeImage(
-                prompt = enrichedPrompt,
-                width = snapToMultipleOf64(baseW.coerceIn(512, 768)),
-                height = snapToMultipleOf64(baseH.coerceIn(512, 768)),
-                seed = seed
-            )
-            val polished = polishAndScaleBitmap(horde.bitmap, targetW, targetH, applyClarity = !fastVideoMode)
-            return@withContext ThirdPartyImageResult(bitmap = polished, engineLabel = horde.engineLabel)
-        }
-
-        val providerOrder = when (engine) {
-            ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> listOf(
-                ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
-            ThirdPartyImageEngine.POLLINATIONS_FLUX -> listOf(
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
-            ThirdPartyImageEngine.POLLINATIONS_TURBO -> listOf(
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
-            ThirdPartyImageEngine.AI_HORDE_SDXL -> listOf(
-                ThirdPartyImageEngine.AI_HORDE_SDXL,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX
-            )
-            ThirdPartyImageEngine.AUTO_UNLIMITED -> listOf(
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
         }
 
         var lastError: Throwable? = null
@@ -207,328 +104,80 @@ class ThirdPartyMediaAiService {
             currentCoroutineContext().ensureActive()
             try {
                 val rawResult = when (candidate) {
-                    ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA ->
-                        AdobeFireflyService.generateImageOrNull(
+                    ThirdPartyImageEngine.GOOGLE_IMAGE,
+                    ThirdPartyImageEngine.AUTO -> {
+                        val bmp = geminiAiService.generateOrEditImage(
+                            prompt = enrichedPrompt,
+                            aspectRatio = aspectRatio,
+                            resolution = resolution,
+                            referenceBitmap = referenceBitmap
+                        )
+                        ThirdPartyImageResult(
+                            bitmap = bmp,
+                            engineLabel = "AI Studio HD"
+                        )
+                    }
+                    ThirdPartyImageEngine.OPENAI_IMAGE -> {
+                        val openAiRes = OpenAiImageApiService.generateImageOrNull(
                             prompt = enrichedPrompt,
                             aspectRatio = aspectRatio
-                        ) ?: throw IllegalStateException("Adobe Firefly credentials not configured.")
-                    ThirdPartyImageEngine.POLLINATIONS_FLUX ->
-                        fetchPollinationsImage(
-                            prompt = enrichedPrompt,
-                            model = "flux",
-                            width = baseW,
-                            height = baseH,
-                            seed = seed,
-                            label = "Pollinations FLUX Pro",
-                            timeoutMs = if (fastVideoMode) 7_500L else 9_500L
+                        ) ?: continue
+                        ThirdPartyImageResult(
+                            bitmap = openAiRes.bitmap,
+                            engineLabel = "AI Studio Pro"
                         )
-                    ThirdPartyImageEngine.POLLINATIONS_TURBO ->
-                        fetchPollinationsImage(
-                            prompt = enrichedPrompt,
-                            model = "turbo",
-                            width = baseW,
-                            height = baseH,
-                            seed = seed,
-                            label = "Pollinations Turbo HD",
-                            timeoutMs = if (fastVideoMode) 6_800L else 8_500L
-                        )
-                    ThirdPartyImageEngine.AI_HORDE_SDXL,
-                    ThirdPartyImageEngine.AUTO_UNLIMITED ->
-                        fetchAiHordeImage(
-                            prompt = enrichedPrompt,
-                            width = snapToMultipleOf64(baseW.coerceIn(512, 768)),
-                            height = snapToMultipleOf64(baseH.coerceIn(512, 768)),
-                            seed = seed
-                        )
+                    }
                 }
 
-                val polished = polishAndScaleBitmap(rawResult.bitmap, targetW, targetH, applyClarity = !fastVideoMode)
+                val polished = polishAndScaleBitmap(
+                    source = rawResult.bitmap,
+                    targetW = targetW,
+                    targetH = targetH,
+                    applyClarity = !fastVideoMode
+                )
                 return@withContext ThirdPartyImageResult(
                     bitmap = polished,
                     engineLabel = rawResult.engineLabel
                 )
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Third-party provider ${candidate.wireValue} timed out: ${e.message}")
-                lastError = e
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Third-party provider ${candidate.wireValue} failed: ${e.message}")
+                Log.w(TAG, "Image generation attempt (${candidate.wireValue}) unavailable: ${e.message}")
                 lastError = e
             }
         }
 
-        throw IllegalStateException(
-            lastError?.message ?: "All third-party image servers are temporarily busy. Please retry."
-        )
+        val fallbackMsg = if (!OpenAiImageApiService.isConfigured) {
+            "Image generation is temporarily unavailable due to active quota limits. Please retry shortly, or pick a photo from Gallery for instant editing."
+        } else {
+            lastError?.message?.let { sanitizeErrorText(it) }
+                ?: "Image generation servers are temporarily busy. Please tap Retry."
+        }
+        throw IllegalStateException(fallbackMsg)
     }
 
-    /**
-     * Races Pollinations FLUX and Pollinations Turbo in parallel:
-     * - If FLUX wins first -> returns FLUX immediately & cancels Turbo.
-     * - If Turbo wins first -> gives FLUX a brief grace window (1.1s for photos, 0.25s for video)
-     *   to finish for maximum quality, otherwise returns Turbo immediately & cancels FLUX.
-     */
-    private suspend fun racePollinationsFluxAndTurbo(
-        prompt: String,
-        width: Int,
-        height: Int,
-        seed: Int,
-        preferSpeedForVideo: Boolean
-    ): ThirdPartyImageResult? = coroutineScope {
-        val resultChannel = Channel<Pair<String, ThirdPartyImageResult?>>(capacity = 2)
-        val timeoutMs = if (preferSpeedForVideo) 6_500L else 8_000L
-
-        val fluxJob = launch {
-            val res = try {
-                fetchPollinationsImage(
-                    prompt = prompt,
-                    model = "flux",
-                    width = width,
-                    height = height,
-                    seed = seed,
-                    label = "Pollinations FLUX Pro (3P)",
-                    timeoutMs = timeoutMs
-                )
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Parallel FLUX timed out: ${e.message}")
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Parallel FLUX skipped: ${e.message}")
-                null
-            }
-            resultChannel.trySend("flux" to res)
-        }
-
-        val turboJob = launch {
-            val res = try {
-                fetchPollinationsImage(
-                    prompt = prompt,
-                    model = "turbo",
-                    width = width,
-                    height = height,
-                    seed = seed,
-                    label = "Pollinations Turbo HD (3P)",
-                    timeoutMs = timeoutMs
-                )
-            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                Log.w(TAG, "Parallel Turbo timed out: ${e.message}")
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Parallel Turbo skipped: ${e.message}")
-                null
-            }
-            resultChannel.trySend("turbo" to res)
-        }
-
-        var winner: ThirdPartyImageResult? = null
-        try {
-            val first = resultChannel.receive()
-            if (first.second != null) {
-                if (first.first == "flux") {
-                    winner = first.second
-                } else {
-                    // Turbo finished first (~2-3s): brief grace window so FLUX wins only if nearly done
-                    val graceMs = if (preferSpeedForVideo) 80L else 250L
-                    val second = withTimeoutOrNull(graceMs) { resultChannel.receive() }
-                    if (second?.second != null && second.first == "flux") {
-                        first.second?.bitmap?.recycle()
-                        winner = second.second
-                    } else {
-                        winner = first.second
-                    }
-                }
-            } else {
-                // First failed -> wait for the remaining engine
-                val second = resultChannel.receive()
-                winner = second.second
-            }
-        } finally {
-            fluxJob.cancel()
-            turboJob.cancel()
-            resultChannel.close()
-        }
-        winner
-    }
-
-    private suspend fun fetchPollinationsImage(
-        prompt: String,
-        model: String,
-        width: Int,
-        height: Int,
-        seed: Int,
-        label: String,
-        timeoutMs: Long = 20_000L
-    ): ThirdPartyImageResult = withTimeout(timeoutMs) {
-        val encoded = URLEncoder.encode(prompt, "UTF-8").replace("+", "%20")
-        // enhance=false skips Pollinations' slow server-side LLM rewrite (saves 4–8s!) because we craft crisp prompts locally
-        val query = "model=$model&width=$width&height=$height&seed=$seed&nologo=true&safe=true&enhance=false"
-        val candidateUrls = buildList {
-            if (pollinationsKey != null) {
-                add("https://gen.pollinations.ai/image/$encoded?$query")
-            }
-            add("https://image.pollinations.ai/prompt/$encoded?$query")
-        }
-
-        var lastEx: Throwable? = null
-        for (urlStr in candidateUrls) {
-            try {
-                val bytes = downloadImageBytes(urlStr, authBearer = pollinationsKey)
-                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: throw IllegalStateException("Could not decode image from $label")
-                if (decoded.width < 128 || decoded.height < 128) {
-                    decoded.recycle()
-                    throw IllegalStateException("Image returned by $label was too small.")
-                }
-                return@withTimeout ThirdPartyImageResult(bitmap = decoded, engineLabel = label)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastEx = e
-            }
-        }
-        throw IllegalStateException(lastEx?.message ?: "Pollinations $model failed.")
-    }
-
-    private suspend fun fetchAiHordeImage(
-        prompt: String,
-        width: Int,
-        height: Int,
-        seed: Int
-    ): ThirdPartyImageResult = withTimeout(75_000L) {
-        val params = JSONObject()
-            .put("width", width)
-            .put("height", height)
-            .put("steps", 22)
-            .put("n", 1)
-            .put("seed", seed.toString())
-            .put("sampler_name", "k_euler_a")
-            .put("cfg_scale", 7.0)
-
-        val requestJson = JSONObject()
-            .put("prompt", "$prompt ### blurry, distorted, watermark, lowres, text")
-            .put("params", params)
-            .put("nsfw", false)
-            .put("censor_nsfw", true)
-            .put("trusted_workers", false)
-            .put("r2", true)
-            .put("models", JSONArray().put("SDXL 1.0").put("AlbedoBase XL (SDXL)").put("Deliberate"))
-
-        val submitHeaders = mapOf(
-            "Content-Type" to "application/json",
-            "Accept" to "application/json",
-            "apikey" to "0000000000",
-            "Client-Agent" to "SuyogAIStudio:${BuildConfig.VERSION_NAME}:android"
-        )
-        val submitResponse = postJson(
-            endpoint = "https://aihorde.net/api/v2/generate/async",
-            jsonBody = requestJson.toString(),
-            headers = submitHeaders
-        )
-        val jobId = JSONObject(submitResponse).optString("id").trim()
-        if (jobId.isEmpty()) {
-            throw IllegalStateException("AI Horde queue did not return a request ID.")
-        }
-
-        // Poll AI Horde status until complete
-        val pollHeaders = mapOf(
-            "Accept" to "application/json",
-            "apikey" to "0000000000",
-            "Client-Agent" to "SuyogAIStudio:${BuildConfig.VERSION_NAME}:android"
-        )
-
-        repeat(28) {
-            currentCoroutineContext().ensureActive()
-            delay(2_200L)
-            val checkRaw = getString("https://aihorde.net/api/v2/generate/check/$jobId", pollHeaders)
-            val checkJson = JSONObject(checkRaw)
-            if (checkJson.optBoolean("faulted", false) || !checkJson.optBoolean("is_possible", true)) {
-                throw IllegalStateException("AI Horde worker could not complete this prompt.")
-            }
-            if (checkJson.optBoolean("done", false)) {
-                val statusRaw = getString("https://aihorde.net/api/v2/generate/status/$jobId", pollHeaders)
-                val statusJson = JSONObject(statusRaw)
-                val generations = statusJson.optJSONArray("generations")
-                val first = generations?.optJSONObject(0)
-                val imgField = first?.optString("img")?.trim().orEmpty()
-                val modelUsed = first?.optString("model")?.trim().orEmpty().ifBlank { "SDXL" }
-                if (imgField.isEmpty()) {
-                    throw IllegalStateException("AI Horde returned no image payload.")
-                }
-
-                val imageBytes = if (imgField.startsWith("https://", ignoreCase = true)) {
-                    downloadImageBytes(imgField, authBearer = null)
-                } else {
-                    Base64.decode(imgField, Base64.DEFAULT)
-                }
-                val decoded = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                    ?: throw IllegalStateException("Failed to decode AI Horde image.")
-                return@withTimeout ThirdPartyImageResult(
-                    bitmap = decoded,
-                    engineLabel = "AI Horde · $modelUsed (3P)"
-                )
-            }
-        }
-        throw IllegalStateException("AI Horde cluster timed out while waiting for an open worker.")
-    }
-
-    /**
-     * 100% Third-Party Prompt Enhancer for Photo & Video Studios (zero Gemini/ChatGPT/Firebase).
-     */
     suspend fun enhanceVisualPrompt(
         rawPrompt: String,
         stylePreset: String,
         aspectRatio: AspectRatioOption,
         target: PromptTarget
     ): AiTextResult = withContext(Dispatchers.IO) {
-        val mediumText = if (target == PromptTarget.VIDEO) {
-            "cinematic multi-shot video concept with smooth camera movement and atmospheric lighting"
-        } else {
-            "ultra-detailed still AI photograph/artwork with subject detail, lens focal length, lighting, and color grading"
-        }
-
-        val remoteEnhanced = tryPollinationsOpenText(
-            systemPrompt = "You are a visual prompt director. Rewrite the user's idea into ONE rich English prompt paragraph optimized for $mediumText. Style: $stylePreset, Aspect Ratio: ${aspectRatio.wireValue}. Output ONLY the enhanced prompt paragraph with no markdown or quotes.",
-            userPrompt = rawPrompt
-        )
-
-        val finalPrompt = remoteEnhanced?.takeIf { it.length >= 20 }
-            ?: buildDeterministicEnhancedPrompt(rawPrompt, stylePreset, aspectRatio, target)
-
+        val enhanced = buildDeterministicEnhancedPrompt(rawPrompt, stylePreset, aspectRatio, target)
         AiTextResult(
-            text = finalPrompt,
-            modelUsed = if (remoteEnhanced != null) "3P Prompt Engine · Pollinations" else "3P Studio Prompt Director"
+            text = enhanced,
+            modelUsed = "Studio Prompt Director"
         )
     }
 
-    /**
-     * Extracts clean English keywords for Creative Commons visual reference search without Gemini/Firebase.
-     */
     suspend fun extractVisualSearchKeywords(
         rawPrompt: String,
         stylePreset: String
     ): String = withContext(Dispatchers.IO) {
         val sanitized = VisualReferenceSearchService.sanitizeSearchQuery(rawPrompt)
         if (sanitized.isBlank()) return@withContext ""
-        val remote = tryPollinationsOpenText(
-            systemPrompt = "Extract 3 to 5 plain English visual search keywords for finding Creative Commons photography references. Return ONLY space-separated English words with no punctuation.",
-            userPrompt = "Style: $stylePreset. Prompt: $rawPrompt"
-        )
-        VisualReferenceSearchService.sanitizeSearchQuery(remote.orEmpty()).ifBlank {
-            sanitized.split(" ").filter { it.length > 2 }.take(5).joinToString(" ").ifBlank { sanitized }
-        }
+        sanitized.split(" ").filter { it.length > 2 }.take(5).joinToString(" ").ifBlank { sanitized }
     }
 
-    /**
-     * Analyzes discovered open-license visual references locally + via third-party open text (zero Gemini/Firebase).
-     */
     suspend fun synthesizeReferenceDirection(
         userPrompt: String,
         stylePreset: String,
@@ -547,11 +196,7 @@ class ThirdPartyMediaAiService {
             "balanced cinematic contrast with natural highlights"
         }
 
-        val titlesCue = references.take(4).joinToString("; ") { it.title }
-        val synthesized = tryPollinationsOpenText(
-            systemPrompt = "Synthesize ONE brand-new original visual generation prompt in English combining lighting, framing, and mood inspired by the reference notes WITHOUT copying any reference. Always prioritize the user's exact prompt. Output only the single prompt paragraph.",
-            userPrompt = "User prompt: $userPrompt | Style: $stylePreset | Aspect: ${aspectRatio.wireValue} | Freedom: ${creativeFreedom.wireValue} | Palette cues: $paletteNote | Reference inspirations: $titlesCue"
-        ) ?: "$userPrompt, $stylePreset style, original cinematic composition, lighting inspired by $paletteNote, crisp focus, rich atmospheric depth, ultra-detailed, zero watermark"
+        val synthesized = "$userPrompt, $stylePreset style, original cinematic composition, lighting inspired by $paletteNote, crisp focus, rich atmospheric depth, ultra-detailed, zero watermark"
 
         SmartReferenceAnalysis(
             searchKeywords = searchKeywords,
@@ -564,17 +209,13 @@ class ThirdPartyMediaAiService {
             characterDesign = "Consistent original subject identity and wardrobe across shots",
             mood = "$stylePreset mood with ${creativeFreedom.labelEn.lowercase()} creative freedom",
             visualStyle = stylePreset,
-            transitionGuidance = "Smooth Ken Burns dolly and pan crossfades",
+            transitionGuidance = "Smooth dolly and pan crossfades",
             consistencyGuide = "Maintain identical subject silhouette, lighting palette ($paletteNote), and $stylePreset texture across all shots",
             synthesizedOriginalPrompt = synthesized,
-            decisionSummary = "Blended visual cues (${paletteNote}) from ${references.size} open-license references into an original $stylePreset direction."
+            decisionSummary = "Blended visual cues ($paletteNote) from ${references.size} references into an original $stylePreset direction."
         )
     }
 
-    /**
-     * Generates a multi-scene cinematic video storyboard using ONLY third-party open text + deterministic fallback.
-     * Zero Gemini, Zero ChatGPT, Zero Firebase.
-     */
     suspend fun generateVideoStoryboard(
         concept: String,
         stylePreset: String,
@@ -590,30 +231,6 @@ class ThirdPartyMediaAiService {
         val paletteHint = referenceAnalysis?.colorPalette?.takeIf { it.isNotBlank() }
             ?: "cinematic color harmony"
 
-        val remoteJson = tryPollinationsOpenText(
-            systemPrompt = """
-                Return ONLY valid raw JSON (no markdown code fences) with this exact schema:
-                {"title":"string","styleSummary":"string","characterBible":"string","visualStyleGuide":"string","scenes":[{"sceneNumber":1,"title":"string","visualPrompt":"detailed English visual prompt","caption":"short subtitle 5-10 words","cameraMotion":"ZOOM_IN|ZOOM_OUT|PAN_LEFT|PAN_RIGHT","durationSeconds":$clampedSec}]}
-                Create exactly $clampedCount distinct progressive scenes with consistent character/subject and setting.
-                ${if (preferredLanguage == AppLanguage.HINDI) "Write captions in concise Hindi/Hinglish and visualPrompt in rich English." else "Write punchy English captions and rich English visualPrompt."}
-            """.trimIndent(),
-            userPrompt = "Concept: $concept | Style: $stylePreset | Aspect: ${aspectRatio.wireValue} | Palette: $paletteHint | Freedom: ${creativeFreedom.wireValue}"
-        )
-
-        if (remoteJson != null) {
-            try {
-                val cleanedJson = extractJsonObject(remoteJson)
-                if (cleanedJson != null) {
-                    val parsed = GeminiAiService.parseStoryboardJson(cleanedJson)
-                    if (parsed.scenes.isNotEmpty()) {
-                        return@withContext parsed to "3P Storyboard Engine (Pollinations)"
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Third-party storyboard JSON parse fell back to studio director: ${e.message}")
-            }
-        }
-
         val fallbackBoard = buildDeterministicStoryboard(
             concept = concept,
             stylePreset = stylePreset,
@@ -622,134 +239,9 @@ class ThirdPartyMediaAiService {
             preferredLanguage = preferredLanguage,
             paletteHint = paletteHint
         )
-        fallbackBoard to "3P Studio Storyboard Director"
+        fallbackBoard to "Studio Storyboard Director"
     }
 
-    private suspend fun tryPollinationsOpenText(
-        systemPrompt: String,
-        userPrompt: String,
-        timeoutMs: Long = 3_500L
-    ): String? {
-        return try {
-            withTimeout(timeoutMs) {
-                val messages = JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
-                    .put(JSONObject().put("role", "user").put("content", userPrompt))
-                val payload = JSONObject()
-                    .put("model", "mistral")
-                    .put("messages", messages)
-                    .put("temperature", 0.7)
-
-                val headers = buildMap {
-                    put("Content-Type", "application/json")
-                    put("Accept", "application/json")
-                    put("User-Agent", "SuyogAIStudio/${BuildConfig.VERSION_NAME}")
-                    pollinationsKey?.let { put("Authorization", "Bearer $it") }
-                }
-                val endpoint = if (pollinationsKey != null) {
-                    "https://gen.pollinations.ai/v1/chat/completions"
-                } else {
-                    "https://text.pollinations.ai/openai"
-                }
-                val raw = postJson(endpoint, payload.toString(), headers)
-                MultiEngineChatService.parseOpenAiCompatibleText(raw)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Pollinations open text skipped: ${e.message}")
-            null
-        }
-    }
-
-    private fun downloadImageBytes(urlString: String, authBearer: String?): ByteArray {
-        require(urlString.startsWith("https://", ignoreCase = true)) {
-            "Only HTTPS image URLs are allowed."
-        }
-        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            instanceFollowRedirects = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            setRequestProperty("Accept", "image/*")
-            setRequestProperty("User-Agent", "SuyogAIStudio/${BuildConfig.VERSION_NAME}")
-            if (!authBearer.isNullOrBlank()) {
-                setRequestProperty("Authorization", "Bearer $authBearer")
-            }
-        }
-        return try {
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("Image server HTTP $code")
-            }
-            val contentType = conn.contentType.orEmpty().lowercase()
-            if (contentType.startsWith("text/") || contentType.contains("json")) {
-                throw IllegalStateException("Server returned non-image response ($contentType)")
-            }
-            readBoundedBytes(conn.inputStream, MAX_IMAGE_BYTES)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun postJson(endpoint: String, jsonBody: String, headers: Map<String, String>): String {
-        require(endpoint.startsWith("https://")) { "Only HTTPS endpoints allowed." }
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            doOutput = true
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            String(readBoundedBytes(conn.inputStream, MAX_TEXT_BYTES), Charsets.UTF_8)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun getString(endpoint: String, headers: Map<String, String>): String {
-        require(endpoint.startsWith("https://")) { "Only HTTPS endpoints allowed." }
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            val code = conn.responseCode
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            String(readBoundedBytes(conn.inputStream, MAX_TEXT_BYTES), Charsets.UTF_8)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
-        var total = 0
-        stream.use { input ->
-            while (true) {
-                val read = input.read(buf)
-                if (read == -1) break
-                total += read
-                if (total > maxBytes) {
-                    throw IllegalStateException("Media response exceeded safe memory limit.")
-                }
-                out.write(buf, 0, read)
-            }
-        }
-        return out.toByteArray()
-    }
-
-    /**
-     * Applies subtle studio micro-contrast & color vibrancy polish and bicubic upscaling
-     * so 3P photos look crisp and studio-finished without risking OOM on 2–4GB RAM devices.
-     */
     private fun polishAndScaleBitmap(
         source: Bitmap,
         targetW: Int,
@@ -795,7 +287,6 @@ class ThirdPartyMediaAiService {
             if (graded != source) source.recycle()
             graded
         } catch (_: OutOfMemoryError) {
-            // Graceful step-down on low-RAM devices so 4K never crashes
             val fallbackW = outW.coerceAtMost(2048)
             val fallbackH = outH.coerceAtMost(2048)
             try {
@@ -856,10 +347,6 @@ class ThirdPartyMediaAiService {
     }
 
     companion object {
-        /**
-         * Fast GPU-friendly studio base dimensions (multiple of 64) that render in ~3–5s
-         * while retaining crisp detail when scaled to 1K/2K/4K output.
-         */
         fun fastStudioDimensionsFor(aspectRatio: AspectRatioOption): Pair<Int, Int> = when (aspectRatio) {
             AspectRatioOption.LANDSCAPE_16_9 -> 896 to 512
             AspectRatioOption.PORTRAIT_9_16 -> 512 to 896
@@ -867,9 +354,6 @@ class ThirdPartyMediaAiService {
             AspectRatioOption.CLASSIC_4_3 -> 832 to 640
         }
 
-        /**
-         * Codec-matched crisp frame dimensions for ultra-fast parallel video scene generation.
-         */
         fun fastVideoFrameDimensionsFor(aspectRatio: AspectRatioOption): Pair<Int, Int> = when (aspectRatio) {
             AspectRatioOption.LANDSCAPE_16_9 -> 768 to 448
             AspectRatioOption.PORTRAIT_9_16 -> 448 to 768
@@ -956,8 +440,22 @@ class ThirdPartyMediaAiService {
             paletteHint: String = "natural balanced lighting"
         ): VideoStoryboard {
             val clean = concept.trim().ifBlank { "Visual story" }
+            val strippedSubject = clean
+                .replace(Regex("(?i)^(create|generate|make|show)\\s+(a|an|the)?\\s*(highly\\s+|ultra[- ]?realistic\\s+|cinematic\\s+|photorealistic\\s+|detailed\\s+|4k\\s+|8k\\s+|hd\\s+|stunning\\s+|beautiful\\s+)*"), "")
+                .replace(Regex("(?i)\\b(ultra[- ]?realistic|photorealistic|highly\\s+detailed|cinematic\\s+lighting|masterpiece|8k|4k)\\b,?"), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim(' ', ',', '.', '-', ':')
+                .ifBlank { clean }
+            val shortSubject = if (strippedSubject.length <= 28) {
+                strippedSubject
+            } else {
+                val cut = strippedSubject.take(28)
+                val lastSpace = cut.lastIndexOf(' ')
+                if (lastSpace >= 10) cut.substring(0, lastSpace).trimEnd(',', '.', '-', ' ') else cut.trimEnd(',', '.', '-', ' ')
+            }.ifBlank { if (preferredLanguage == AppLanguage.HINDI) "यह दृश्य" else "this scene" }
+
             val styleSuffix = if (stylePreset.isNotBlank()) ", $stylePreset style" else ""
-            val inferredMood = BgmMood.inferFromText("$clean $stylePreset")
+            val inferredMood = BgmMood.inferFromText("$strippedSubject $stylePreset")
             val shotTemplates = listOf(
                 Triple("Opening View", "$clean, wide establishing shot$styleSuffix", CameraMotion.ZOOM_IN),
                 Triple("Main Focus", "$clean, clear medium shot focusing directly on the main subject$styleSuffix", CameraMotion.PAN_RIGHT),
@@ -966,28 +464,36 @@ class ThirdPartyMediaAiService {
                 Triple("Side Angle", "$clean, natural side-angle perspective in the same setting$styleSuffix", CameraMotion.ZOOM_IN),
                 Triple("Closing Shot", "$clean, full scenic view wrapping up the scene$styleSuffix", CameraMotion.ZOOM_OUT)
             )
+            val hiDialogues = listOf(
+                "देखो, $shortSubject कितना कमाल का लग रहा है!",
+                "हाँ बिल्कुल, इसका हर अंदाज़ बेहद ख़ास है।",
+                "चलो अब अगले ख़ूबसूरत मोड़ की तरफ़ बढ़ते हैं।",
+                "पास से देखने पर इसकी डिटेल्स और शानदार लगती हैं।",
+                "हर रंग और रोशनी एक नई कहानी कह रही है।",
+                "यह पूरा सफ़र सच में हमेशा याद रहेगा।"
+            )
+            val enDialogues = listOf(
+                "Look at how alive $shortSubject feels right here.",
+                "Every detail in this moment stands out beautifully.",
+                "Let's follow the motion into the next view.",
+                "Up close, the energy and depth really shine.",
+                "From this angle, the whole scene comes together.",
+                "A calm, memorable finish to the story."
+            )
             val scenes = (0 until sceneCount).map { idx ->
                 val template = shotTemplates[idx % shotTemplates.size]
                 val actionDesc = if (preferredLanguage == AppLanguage.HINDI) {
-                    "शॉट ${idx + 1}: ${template.first} में ${clean.take(56)} का दृश्य आगे बढ़ रहा है।"
+                    "शॉट ${idx + 1}: ${template.first} में $shortSubject का दृश्य आगे बढ़ रहा है।"
                 } else {
-                    "Shot ${idx + 1}: ${template.first} showcasing ${clean.take(56)} in motion."
+                    "Shot ${idx + 1}: ${template.first} showcasing $shortSubject in motion."
                 }
                 val speaker = if (idx % 2 == 0) "Subject 1" else "Subject 2"
                 val spokenTo = if (idx % 2 == 0) "Subject 2" else "Subject 1"
                 val voiceTone = if (idx % 2 == 0) VoiceTone.DEEP_MALE else VoiceTone.WARM_FEMALE
                 val dialogueText = if (preferredLanguage == AppLanguage.HINDI) {
-                    when (idx % 3) {
-                        0 -> "देखो, ${clean.take(36)} कितना कमाल का लग रहा है!"
-                        1 -> "हाँ बिल्कुल, यह पल सच में यादगार है।"
-                        else -> "चलो इस कहानी को आगे बढ़ाते हैं!"
-                    }
+                    hiDialogues[idx % hiDialogues.size]
                 } else {
-                    when (idx % 3) {
-                        0 -> "Look closely — ${clean.take(36)} is coming alive right here!"
-                        1 -> "Yes, every detail in this moment feels extraordinary."
-                        else -> "Let's see how this story unfolds next."
-                    }
+                    enDialogues[idx % enDialogues.size]
                 }
                 val caption = "$speaker → $spokenTo: \"$dialogueText\""
                 StoryboardScene(
@@ -1011,15 +517,31 @@ class ThirdPartyMediaAiService {
                 )
             }
             return VideoStoryboard(
-                title = clean.take(54),
+                title = shortSubject.replaceFirstChar { it.uppercase() },
                 styleSummary = "$stylePreset · Faithful Prompt Storyboard",
                 scenes = scenes,
-                characterBible = "Keep the exact subject and setting from \"$clean\" consistent across all shots.",
+                characterBible = "Keep the exact subject and setting from \"$shortSubject\" consistent across all shots.",
                 visualStyleGuide = "$stylePreset style with $paletteHint.",
                 videoCategory = "$stylePreset · ${inferredMood.labelEn}",
-                storySummary = clean.take(140),
+                storySummary = shortSubject,
                 musicTheme = inferredMood.musicDescription
             )
+        }
+
+        private fun sanitizeErrorText(raw: String): String {
+            val lower = raw.lowercase()
+            if ("quota" in lower || "billing" in lower || "exceeded" in lower ||
+                "rate limit" in lower || "limit: 0" in lower || "resource_exhausted" in lower ||
+                "aistudio." in lower || "googleapis.com" in lower
+            ) {
+                return "Image generation quota is temporarily unavailable right now. Please retry shortly, or pick a photo from Gallery for instant editing."
+            }
+            return raw
+                .replace(Regex("https?://\\S+"), "")
+                .replace(Regex("(?i)\\b(gemini|google|firebase|openai|chatgpt|gpt-image|firefly|pollinations|ai\\s*horde|flux|sdxl|turbo|veo|fal\\.ai|pinterest|youtube|third-party|3p)\\b"), "AI Studio")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+                .take(150)
         }
 
         fun formatThirdPartyMediaError(
@@ -1028,11 +550,19 @@ class ThirdPartyMediaAiService {
         ): String {
             val msg = e.message.orEmpty().lowercase()
             return when {
+                "quota" in msg || "billing" in msg || "exceeded" in msg ||
+                    "rate limit" in msg || "limit: 0" in msg || "resource_exhausted" in msg ||
+                    "aistudio." in msg || "googleapis.com" in msg ->
+                    if (language == AppLanguage.HINDI) {
+                        "इमेज जनरेशन कोटा अभी समाप्त या व्यस्त है। थोड़ी देर बाद दोबारा कोशिश करें, या गैलरी से फ़ोटो चुनकर तुरंत एडिट करें।"
+                    } else {
+                        "Image generation quota is currently unavailable. Please retry shortly, or tap Edit Photo to edit a gallery photo instantly."
+                    }
                 "timeout" in msg || "timed out" in msg ->
                     if (language == AppLanguage.HINDI) {
-                        "थर्ड-पार्टी सर्वर से जवाब आने में ज़्यादा समय लगा। कृपया दूसरा इंजन चुनें या दोबारा प्रयास करें।"
+                        "जवाब आने में ज़्यादा समय लगा। कृपया दोबारा प्रयास करें।"
                     } else {
-                        "Third-party AI server timed out. Switch engine (Turbo / AI Horde) or tap Retry."
+                        "Request timed out. Please tap Retry."
                     }
                 "unable to resolve host" in msg || "network" in msg ->
                     if (language == AppLanguage.HINDI) {
@@ -1041,11 +571,14 @@ class ThirdPartyMediaAiService {
                         "No internet connection detected. Check your network and try again."
                     }
                 else -> {
-                    val clean = e.localizedMessage?.lineSequence()?.firstOrNull { it.isNotBlank() }?.take(160)
-                    clean ?: if (language == AppLanguage.HINDI) {
-                        "थर्ड-पार्टी AI इंजन अभी व्यस्त है। कृपया दोबारा प्रयास करें या दूसरा इंजन चुनें।"
+                    val clean = e.localizedMessage
+                        ?.lineSequence()
+                        ?.firstOrNull { it.isNotBlank() }
+                        ?.let { sanitizeErrorText(it) }
+                    clean?.takeIf { it.isNotBlank() } ?: if (language == AppLanguage.HINDI) {
+                        "अभी सेवा व्यस्त है। कृपया दोबारा प्रयास करें।"
                     } else {
-                        "Third-party AI engine is temporarily busy. Please tap Retry or switch engine."
+                        "AI engine is temporarily busy. Please tap Retry."
                     }
                 }
             }

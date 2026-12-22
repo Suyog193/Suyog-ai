@@ -48,9 +48,9 @@ object StudioMediaExporter {
 
     fun buildAppShareMessage(isHindi: Boolean, url: String = APP_SHARE_URL): String =
         if (isHindi) {
-            "Suyog AI Studio आज़माएं — AI चैटबॉट, फोटो जनरेटर, Google Flow (Veo 3.1) वीडियो, YouTube स्टूडियो इंजन और स्मार्ट वॉइस असिस्टेंट!\n\nयहाँ खोलें: $url"
+            "Suyog AI Studio आज़माएं — AI चैटबॉट, HD फोटो जनरेटर, स्मूथ वीडियो स्टूडियो और स्मार्ट वॉइस असिस्टेंट!\n\nयहाँ खोलें: $url"
         } else {
-            "Check out Suyog AI Studio — AI Chatbot, Photo Generator, Google Flow (Veo 3.1) & YouTube Studio Video Engine, and Multilingual Voice Assistant!\n\nOpen here: $url"
+            "Check out Suyog AI Studio — AI Chatbot, HD Photo Generator, Smooth Video Studio, and Multilingual Voice Assistant!\n\nOpen here: $url"
         }
 
     fun copyAppLinkToClipboard(context: Context, url: String = APP_SHARE_URL): Boolean {

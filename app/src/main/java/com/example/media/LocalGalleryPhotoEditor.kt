@@ -128,6 +128,84 @@ object LocalGalleryPhotoEditor {
         }
     }
 
+    /**
+     * Synthesizes a smooth, lighting-matched studio/mood backdrop behind the subject cutout
+     * when cloud semantic background replacement is unavailable.
+     */
+    fun trySmartMoodBackdrop(source: Bitmap, instruction: String): LocalPhotoEditResult? {
+        if (source.isRecycled || source.width < 32 || source.height < 32) return null
+        val lower = instruction.trim().lowercase(Locale.ROOT)
+        val palette = backdropColorsForInstruction(lower) ?: return null
+
+        val work = ensureMutableArgb(source)
+        val w = work.width
+        val h = work.height
+        val fgAlpha = computeForegroundAlphaMask(work)
+
+        val backdrop = createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bgCanvas = Canvas(backdrop)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w * 0.25f, h.toFloat(),
+                palette,
+                null,
+                Shader.TileMode.CLAMP
+            )
+        }
+        bgCanvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), paint)
+
+        val srcPixels = IntArray(w * h)
+        val bgPixels = IntArray(w * h)
+        work.getPixels(srcPixels, 0, w, 0, 0, w, h)
+        backdrop.getPixels(bgPixels, 0, w, 0, 0, w, h)
+
+        val outPixels = IntArray(w * h)
+        for (i in srcPixels.indices) {
+            val a = fgAlpha[i].coerceIn(0f, 1f)
+            val inv = 1f - a
+            val sp = srcPixels[i]
+            val bp = bgPixels[i]
+            outPixels[i] = Color.rgb(
+                (Color.red(sp) * a + Color.red(bp) * inv).toInt().coerceIn(0, 255),
+                (Color.green(sp) * a + Color.green(bp) * inv).toInt().coerceIn(0, 255),
+                (Color.blue(sp) * a + Color.blue(bp) * inv).toInt().coerceIn(0, 255)
+            )
+        }
+        backdrop.recycle()
+        if (work != source) work.recycle()
+
+        val result = createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(outPixels, 0, w, 0, 0, w, h)
+        return LocalPhotoEditResult(result, "Smart Studio Backdrop")
+    }
+
+    internal fun backdropColorsForInstruction(lower: String): IntArray? = when {
+        listOf("white", "safed", "clean", "plain").any { it in lower } ->
+            intArrayOf(Color.rgb(252, 252, 254), Color.rgb(240, 243, 247))
+        listOf("black", "dark", "kala", "moody").any { it in lower } ->
+            intArrayOf(Color.rgb(18, 22, 32), Color.rgb(8, 10, 14))
+        listOf("sunset", "golden", "suraj", "evening", "shaam", "beach").any { it in lower } ->
+            intArrayOf(Color.rgb(255, 166, 98), Color.rgb(228, 94, 114), Color.rgb(66, 46, 96))
+        listOf("ocean", "sea", "water", "blue", "sky", "neela", "beach").any { it in lower } ->
+            intArrayOf(Color.rgb(92, 198, 248), Color.rgb(26, 116, 192), Color.rgb(12, 54, 112))
+        listOf("forest", "nature", "green", "garden", "park", "hara", "jungle").any { it in lower } ->
+            intArrayOf(Color.rgb(122, 196, 134), Color.rgb(42, 118, 78), Color.rgb(18, 52, 38))
+        listOf("night", "space", "star", "raat", "galaxy", "moon").any { it in lower } ->
+            intArrayOf(Color.rgb(16, 22, 58), Color.rgb(46, 26, 86), Color.rgb(12, 14, 28))
+        listOf("neon", "cyber", "party", "club", "purple").any { it in lower } ->
+            intArrayOf(Color.rgb(138, 36, 212), Color.rgb(34, 152, 232), Color.rgb(18, 14, 42))
+        listOf("pink", "rose", "pastel", "flower", "romantic", "love").any { it in lower } ->
+            intArrayOf(Color.rgb(255, 212, 226), Color.rgb(238, 152, 186), Color.rgb(186, 118, 184))
+        listOf("gold", "royal", "luxury", "wedding", "warm", "amber").any { it in lower } ->
+            intArrayOf(Color.rgb(248, 212, 128), Color.rgb(198, 128, 48), Color.rgb(82, 42, 20))
+        listOf("red", "fire", "dramatic", "laal").any { it in lower } ->
+            intArrayOf(Color.rgb(218, 62, 62), Color.rgb(128, 24, 34), Color.rgb(34, 12, 18))
+        listOf("studio", "office", "professional", "grey", "gray").any { it in lower } ->
+            intArrayOf(Color.rgb(240, 244, 248), Color.rgb(206, 214, 224))
+        else ->
+            intArrayOf(Color.rgb(232, 238, 246), Color.rgb(176, 196, 220))
+    }
+
     private fun replaceBackground(source: Bitmap, studioGradient: Boolean): Bitmap {
         val work = ensureMutableArgb(source)
         val w = work.width

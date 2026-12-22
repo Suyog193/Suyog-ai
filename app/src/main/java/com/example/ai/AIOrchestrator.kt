@@ -314,7 +314,7 @@ class AIOrchestrator(
         fun createDefault(
             context: Context,
             geminiAiService: GeminiAiService = GeminiAiService(),
-            thirdPartyMediaAi: ThirdPartyMediaAiService = ThirdPartyMediaAiService()
+            thirdPartyMediaAi: ThirdPartyMediaAiService = ThirdPartyMediaAiService(geminiAiService)
         ): AIOrchestrator {
             val appContext = context.applicationContext
             val promptEngine = PromptIntelligenceEngine()

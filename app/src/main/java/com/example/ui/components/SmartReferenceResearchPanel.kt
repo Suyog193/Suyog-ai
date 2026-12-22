@@ -146,9 +146,9 @@ fun SmartReferenceResearchPanel(
                         )
                         Text(
                             text = if (isHindi) {
-                                "अनलिमिटेड ओपन-लाइसेंस Pinterest-स्टाइल प्रेरणा बोर्ड"
+                                "अनलिमिटेड विज़ुअल प्रेरणा बोर्ड"
                             } else {
-                                "Unlimited open-license Pinterest-style visual discovery"
+                                "Unlimited visual discovery moodboard"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -243,9 +243,9 @@ fun SmartReferenceResearchPanel(
                         is ReferenceResearchUiState.Idle -> {
                             Text(
                                 text = if (isHindi) {
-                                    "जनरेट करने पर AI अपने-आप अनलिमिटेड ओपन सोर्स (Openverse, Art Institute, NASA व Wikimedia) से Pinterest-स्टाइल विज़ुअल प्रेरणा खोजेगा।"
+                                    "जनरेट करने पर AI अपने-आप विज़ुअल प्रेरणा बोर्ड से सटीक स्टाइल खोजेगा।"
                                 } else {
-                                    "Automatically discovers unlimited open-license references (Openverse, Art Institute CC0, NASA & Wikimedia) in a Pinterest-style moodboard when you generate."
+                                    "Automatically discovers curated visual references in a moodboard when you generate."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -345,20 +345,20 @@ fun SmartReferenceResearchPanel(
                                     onClick = {
                                         val url = VisualReferenceSearchService.buildPinterestExploreUrl(researchState.queryUsed)
                                         if (!StudioMediaExporter.openExternalUrl(context, url)) {
-                                            onShowMessage("Could not open Pinterest ideas.")
+                                            onShowMessage("Could not open visual ideas.")
                                         }
                                     },
                                     modifier = Modifier.testTag("${tagPrefix}_open_pinterest_ideas")
                                 ) {
                                     Text(
-                                        text = if (isHindi) "Pinterest आइडियाज़" else "Pinterest Ideas",
+                                        text = if (isHindi) "और आइडियाज़ देखें" else "More Visual Ideas",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = KineticMagenta
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                        contentDescription = "Open Pinterest visual ideas",
+                                        contentDescription = "Open visual ideas",
                                         tint = KineticMagenta,
                                         modifier = Modifier.size(13.dp)
                                     )

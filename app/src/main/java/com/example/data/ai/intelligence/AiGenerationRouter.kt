@@ -1,6 +1,6 @@
 package com.example.data.ai.intelligence
 
-import com.example.data.ai.AdobeFireflyService
+import com.example.data.ai.OpenAiImageApiService
 import com.example.data.ai.Veo3VideoApiService
 import com.example.data.model.ThirdPartyImageEngine
 import com.example.data.model.VideoGenerationEngine
@@ -80,17 +80,8 @@ data class VideoProviderDescriptor(
 )
 
 /**
- * MODULE 4 & MODULE 7: Independent Background AI Router, Provider Health Monitor,
- * Rate Limiter, and Separate Image & Video Job Queues.
- *
- * Key guarantees:
- * - Strictly separate Image and Video provider registries.
- * - Never pretends search engines or text-only LLMs (Wikipedia, Google Search, ChatGPT text, Claude)
- *   are image/video generators.
- * - Checks actual configuration status & live circuit-breaker health before routing.
- * - Automatically fails over to the next compatible healthy provider on failure.
- * - Enforces burst rate limiting & bounded retry caps (MAX_GENERATION_RETRIES = 2) to prevent runaway costs.
- * - Tracks live image & video job statuses independently.
+ * Background AI Router, Provider Health Monitor, Rate Limiter,
+ * and separate Image & Video Job Queues using strictly neutral provider names.
  */
 object AiGenerationRouter {
 
@@ -117,51 +108,31 @@ object AiGenerationRouter {
 
     val imageProviders: List<ImageProviderDescriptor> = listOf(
         ImageProviderDescriptor(
-            id = "adobe_firefly_v3_ultra",
-            displayName = "Adobe Firefly v3 Ultra",
-            engine = ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
+            id = "image_engine_a",
+            displayName = "Image Mode 1",
+            engine = ThirdPartyImageEngine.GOOGLE_IMAGE,
             supportsHighRes = true,
             supportsReferenceGuidance = true,
+            requiresApiKey = false,
+            qualityTier = 10,
+            speedTier = 9
+        ),
+        ImageProviderDescriptor(
+            id = "image_engine_b",
+            displayName = "Image Mode 2",
+            engine = ThirdPartyImageEngine.OPENAI_IMAGE,
+            supportsHighRes = true,
+            supportsReferenceGuidance = false,
             requiresApiKey = true,
             qualityTier = 10,
             speedTier = 8
-        ),
-        ImageProviderDescriptor(
-            id = "pollinations_flux",
-            displayName = "FLUX Realism Engine",
-            engine = ThirdPartyImageEngine.POLLINATIONS_FLUX,
-            supportsHighRes = true,
-            supportsReferenceGuidance = false,
-            requiresApiKey = false,
-            qualityTier = 9,
-            speedTier = 8
-        ),
-        ImageProviderDescriptor(
-            id = "pollinations_turbo",
-            displayName = "Turbo HD Engine",
-            engine = ThirdPartyImageEngine.POLLINATIONS_TURBO,
-            supportsHighRes = true,
-            supportsReferenceGuidance = false,
-            requiresApiKey = false,
-            qualityTier = 8,
-            speedTier = 10
-        ),
-        ImageProviderDescriptor(
-            id = "ai_horde_sdxl",
-            displayName = "AI Horde SDXL Cluster",
-            engine = ThirdPartyImageEngine.AI_HORDE_SDXL,
-            supportsHighRes = true,
-            supportsReferenceGuidance = false,
-            requiresApiKey = false,
-            qualityTier = 8,
-            speedTier = 5
         )
     )
 
     val videoProviders: List<VideoProviderDescriptor> = listOf(
         VideoProviderDescriptor(
-            id = "google_flow_veo3",
-            displayName = "Google Flow (Veo 3.1)",
+            id = "video_engine_a",
+            displayName = "Video Mode 1",
             engine = VideoGenerationEngine.GOOGLE_FLOW,
             supportsNativeAudio = true,
             supportsMultiSceneStoryboard = false,
@@ -170,8 +141,8 @@ object AiGenerationRouter {
             speedTier = 8
         ),
         VideoProviderDescriptor(
-            id = "youtube_studio_engine",
-            displayName = "YouTube Studio Engine (30 FPS + Clear Audio)",
+            id = "video_engine_b",
+            displayName = "Video Mode 2",
             engine = VideoGenerationEngine.YOUTUBE_ENGINE,
             supportsNativeAudio = true,
             supportsMultiSceneStoryboard = true,
@@ -182,11 +153,9 @@ object AiGenerationRouter {
     )
 
     fun isImageProviderConfigured(engine: ThirdPartyImageEngine): Boolean = when (engine) {
-        ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> AdobeFireflyService.isConfigured
-        ThirdPartyImageEngine.AUTO_UNLIMITED,
-        ThirdPartyImageEngine.POLLINATIONS_FLUX,
-        ThirdPartyImageEngine.POLLINATIONS_TURBO,
-        ThirdPartyImageEngine.AI_HORDE_SDXL -> true
+        ThirdPartyImageEngine.GOOGLE_IMAGE,
+        ThirdPartyImageEngine.AUTO -> true
+        ThirdPartyImageEngine.OPENAI_IMAGE -> OpenAiImageApiService.isConfigured
     }
 
     fun isVideoProviderConfigured(engine: VideoGenerationEngine): Boolean = when (engine) {
@@ -194,10 +163,6 @@ object AiGenerationRouter {
         VideoGenerationEngine.YOUTUBE_ENGINE -> true
     }
 
-    /**
-     * Ranks compatible, configured, and healthy Image providers for automatic failover.
-     * Respects user's preferred engine first while falling back cleanly to alternate healthy providers.
-     */
     fun selectImageProviderChain(
         preferred: ThirdPartyImageEngine,
         nowMs: Long = System.currentTimeMillis(),
@@ -205,32 +170,14 @@ object AiGenerationRouter {
     ): List<ThirdPartyImageEngine> {
         val isCfg = configuredOverride ?: ::isImageProviderConfigured
         val ordered = when (preferred) {
-            ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> listOf(
-                ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
+            ThirdPartyImageEngine.GOOGLE_IMAGE,
+            ThirdPartyImageEngine.AUTO -> listOf(
+                ThirdPartyImageEngine.GOOGLE_IMAGE,
+                ThirdPartyImageEngine.OPENAI_IMAGE
             )
-            ThirdPartyImageEngine.POLLINATIONS_FLUX -> listOf(
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
-            ThirdPartyImageEngine.POLLINATIONS_TURBO -> listOf(
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
-            )
-            ThirdPartyImageEngine.AI_HORDE_SDXL -> listOf(
-                ThirdPartyImageEngine.AI_HORDE_SDXL,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO
-            )
-            ThirdPartyImageEngine.AUTO_UNLIMITED -> listOf(
-                ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA,
-                ThirdPartyImageEngine.POLLINATIONS_FLUX,
-                ThirdPartyImageEngine.POLLINATIONS_TURBO,
-                ThirdPartyImageEngine.AI_HORDE_SDXL
+            ThirdPartyImageEngine.OPENAI_IMAGE -> listOf(
+                ThirdPartyImageEngine.OPENAI_IMAGE,
+                ThirdPartyImageEngine.GOOGLE_IMAGE
             )
         }
         val configured = ordered.filter { isCfg(it) }
@@ -242,12 +189,9 @@ object AiGenerationRouter {
                 ProviderHealthStatus.UNAVAILABLE -> 2
             }
         }
-        return healthyFirst.ifEmpty { listOf(ThirdPartyImageEngine.POLLINATIONS_FLUX) }
+        return healthyFirst.ifEmpty { listOf(ThirdPartyImageEngine.GOOGLE_IMAGE) }
     }
 
-    /**
-     * Ranks compatible, configured, and healthy Video providers for automatic failover.
-     */
     fun selectVideoProviderChain(
         preferred: VideoGenerationEngine,
         nowMs: Long = System.currentTimeMillis(),
@@ -275,16 +219,14 @@ object AiGenerationRouter {
     }
 
     fun imageProviderIdFor(engine: ThirdPartyImageEngine): String = when (engine) {
-        ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> "adobe_firefly_v3_ultra"
-        ThirdPartyImageEngine.POLLINATIONS_FLUX -> "pollinations_flux"
-        ThirdPartyImageEngine.POLLINATIONS_TURBO -> "pollinations_turbo"
-        ThirdPartyImageEngine.AI_HORDE_SDXL -> "ai_horde_sdxl"
-        ThirdPartyImageEngine.AUTO_UNLIMITED -> "pollinations_flux"
+        ThirdPartyImageEngine.GOOGLE_IMAGE,
+        ThirdPartyImageEngine.AUTO -> "image_engine_a"
+        ThirdPartyImageEngine.OPENAI_IMAGE -> "image_engine_b"
     }
 
     fun videoProviderIdFor(engine: VideoGenerationEngine): String = when (engine) {
-        VideoGenerationEngine.GOOGLE_FLOW -> "google_flow_veo3"
-        VideoGenerationEngine.YOUTUBE_ENGINE -> "youtube_studio_engine"
+        VideoGenerationEngine.GOOGLE_FLOW -> "video_engine_a"
+        VideoGenerationEngine.YOUTUBE_ENGINE -> "video_engine_b"
     }
 
     fun recordProviderSuccess(providerId: String, latencyMs: Long) {

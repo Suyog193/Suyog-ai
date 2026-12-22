@@ -250,7 +250,7 @@ fun StudioShell(
         if (isGuestMode) localGuestRepository else firestoreRepository
     }
     val aiService = remember { GeminiAiService() }
-    val thirdPartyMediaAi = remember { ThirdPartyMediaAiService() }
+    val thirdPartyMediaAi = remember(aiService) { ThirdPartyMediaAiService(geminiAiService = aiService) }
     val aiOrchestrator = remember(context, aiService, thirdPartyMediaAi) {
         AIOrchestrator.createDefault(
             context = context,

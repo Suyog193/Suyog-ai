@@ -42,7 +42,7 @@ class ImageEngine(
                     stylePreset = stylePreset,
                     aspectRatio = aspectRatio,
                     resolution = ImageResolutionOption.SIZE_1K,
-                    preferredEngine = ThirdPartyImageEngine.AUTO_UNLIMITED,
+                    preferredEngine = ThirdPartyImageEngine.AUTO,
                     speedMode = ImageSpeedMode.BALANCED,
                     enableQualityControl = true
                 )

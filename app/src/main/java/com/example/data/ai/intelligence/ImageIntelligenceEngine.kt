@@ -164,7 +164,7 @@ class ImageIntelligenceEngine(
         val googleReference: GoogleSubjectReference? = if (request.enableGoogleReferenceSearch) {
             val subjectHint = GoogleImageReferenceResearcher.extractPrimarySubjectQuery(request.rawPrompt)
             if (subjectHint.isNotBlank()) {
-                onStatusUpdate("Searching Google references for \"$subjectHint\"…")
+                onStatusUpdate("Searching smart references for \"$subjectHint\"…")
                 val discovered = runCatching {
                     GoogleImageReferenceResearcher.researchSubjectOnGoogle(request.rawPrompt)
                 }.getOrNull()
@@ -175,7 +175,7 @@ class ImageIntelligenceEngine(
                         reference = discovered
                     )
                     activePlan = activePlan.copy(enhancedPrompt = groundedEnhanced)
-                    onStatusUpdate("Google Reference matched: ${discovered.canonicalTitle} · Generating HD image…")
+                    onStatusUpdate("Reference matched: ${discovered.canonicalTitle} · Generating HD image…")
                 }
                 discovered
             } else {
@@ -187,17 +187,7 @@ class ImageIntelligenceEngine(
 
         // Stage 2: Select fastest compatible configured & healthy Image providers for selected speed mode
         val effectivePreferredEngine = when (request.speedMode) {
-            ImageSpeedMode.FAST -> {
-                if (request.preferredEngine == ThirdPartyImageEngine.AI_HORDE_SDXL) {
-                    ThirdPartyImageEngine.POLLINATIONS_TURBO
-                } else if (request.preferredEngine == ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA &&
-                    !AiGenerationRouter.isImageProviderConfigured(ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA)
-                ) {
-                    ThirdPartyImageEngine.POLLINATIONS_TURBO
-                } else {
-                    request.preferredEngine
-                }
-            }
+            ImageSpeedMode.FAST -> ThirdPartyImageEngine.GOOGLE_IMAGE
             ImageSpeedMode.BALANCED,
             ImageSpeedMode.HIGH_QUALITY -> request.preferredEngine
         }
@@ -304,8 +294,8 @@ class ImageIntelligenceEngine(
                 )
             } ?: job
 
-            val engineDisplayLabel = if (googleReference != null && !generated.engineLabel.contains("Google Ref", ignoreCase = true)) {
-                "${generated.engineLabel} · Google Ref"
+            val engineDisplayLabel = if (googleReference != null && !generated.engineLabel.contains("Ref", ignoreCase = true)) {
+                "${generated.engineLabel} · Ref"
             } else {
                 generated.engineLabel
             }
@@ -387,8 +377,8 @@ class ImageIntelligenceEngine(
         }
 
         val honestFailureReason = fallbackBest?.qualityReport?.mismatchSummary?.takeIf { it.isNotBlank() }
-            ?: lastError?.localizedMessage
-            ?: "Generated output did not match your requested subject (${activePlan.mainSubject}) after $maxAttempts attempts. Please refine your prompt or try another engine."
+            ?: lastError?.let { com.example.data.ai.ThirdPartyMediaAiService.formatThirdPartyMediaError(it) }
+            ?: "Could not generate an image matching \"${activePlan.mainSubject}\" right now. Please retry shortly."
 
         AiGenerationRouter.updateJob(job.jobId, GenerationJobType.IMAGE) {
             it.copy(

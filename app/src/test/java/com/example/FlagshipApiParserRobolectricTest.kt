@@ -1,8 +1,10 @@
 package com.example
 
-import com.example.data.ai.AdobeFireflyService
+import com.example.data.ai.OpenAiImageApiService
+import com.example.data.model.AspectRatioOption
 import com.example.data.research.LiveWebSearchService
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -13,14 +15,24 @@ import org.robolectric.annotation.Config
 class FlagshipApiParserRobolectricTest {
 
     @Test
-    fun adobeFireflyAndGoogleSearchParsersWorkWithAndroidJson() {
-        val fireflyValidJson = """{"outputs":[{"image":{"url":"https://cdn.adobe.io/generated/ultra.png"}}]}"""
+    fun openAiImageAndGoogleSearchParsersWorkWithAndroidJson() {
+        val b64Json = """{"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"}]}"""
+        val parsedB64 = OpenAiImageApiService.parseImageResponse(b64Json)
+        assertTrue(parsedB64 is OpenAiImageApiService.ParsedImagePayload.Base64Data)
+
+        val validUrlJson = """{"data":[{"url":"https://oaidalleapiprodscus.blob.core.windows.net/image.png"}]}"""
+        val parsedUrl = OpenAiImageApiService.parseImageResponse(validUrlJson)
         assertEquals(
-            "https://cdn.adobe.io/generated/ultra.png",
-            AdobeFireflyService.extractFirstOutputImageUrl(fireflyValidJson)
+            "https://oaidalleapiprodscus.blob.core.windows.net/image.png",
+            (parsedUrl as? OpenAiImageApiService.ParsedImagePayload.RemoteUrl)?.url
         )
-        val fireflyHttpJson = """{"outputs":[{"image":{"url":"http://insecure.example.com/bad.png"}}]}"""
-        assertEquals(null, AdobeFireflyService.extractFirstOutputImageUrl(fireflyHttpJson))
+
+        val unsafeUrlJson = """{"data":[{"url":"http://127.0.0.1/bad.png"}]}"""
+        assertEquals(null, OpenAiImageApiService.parseImageResponse(unsafeUrlJson))
+
+        assertEquals("1024x1024", OpenAiImageApiService.sizeForAspectRatio(AspectRatioOption.SQUARE_1_1))
+        assertEquals("1536x1024", OpenAiImageApiService.sizeForAspectRatio(AspectRatioOption.LANDSCAPE_16_9))
+        assertEquals("1024x1536", OpenAiImageApiService.sizeForAspectRatio(AspectRatioOption.PORTRAIT_9_16))
 
         val googleSearchJson = """{"items":[{"title":"ISRO Mission","snippet":"Latest Indian space launch update from Sriharikota.","displayLink":"isro.gov.in"}]}"""
         val snippets = LiveWebSearchService.parseGoogleCustomSearchJson(googleSearchJson)

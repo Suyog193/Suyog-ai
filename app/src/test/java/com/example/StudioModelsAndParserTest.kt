@@ -264,8 +264,14 @@ class StudioModelsAndParserTest {
         assertTrue(hiQuota)
         assertFalse(enMsg.contains("generativelanguage.googleapis.com"))
         assertFalse(hiMsg.contains("generativelanguage.googleapis.com"))
-        assertTrue(enMsg.contains("Blaze"))
-        assertTrue(hiMsg.contains("Blaze"))
+        assertFalse(enMsg.contains("Firebase", ignoreCase = true))
+        assertFalse(enMsg.contains("Gemini", ignoreCase = true))
+        assertFalse(enMsg.contains("Blaze", ignoreCase = true))
+        assertFalse(hiMsg.contains("Firebase", ignoreCase = true))
+        assertFalse(hiMsg.contains("Gemini", ignoreCase = true))
+        assertFalse(hiMsg.contains("Blaze", ignoreCase = true))
+        assertTrue(enMsg.contains("quota", ignoreCase = true))
+        assertTrue(hiMsg.contains("कोटा"))
     }
 
     @Test
@@ -453,10 +459,11 @@ class StudioModelsAndParserTest {
         assertEquals(ChatAiEngine.BLACKBOX, ChatAiEngine.fromWire("blackbox"))
         assertEquals(ChatAiEngine.THIRD_PARTY, ChatAiEngine.fromWire("third_party"))
 
-        assertEquals(ThirdPartyImageEngine.AUTO_UNLIMITED, ThirdPartyImageEngine.fromWire("unknown"))
-        assertEquals(ThirdPartyImageEngine.POLLINATIONS_FLUX, ThirdPartyImageEngine.fromWire("pollinations_flux"))
-        assertEquals(ThirdPartyImageEngine.POLLINATIONS_TURBO, ThirdPartyImageEngine.fromWire("pollinations_turbo"))
-        assertEquals(ThirdPartyImageEngine.AI_HORDE_SDXL, ThirdPartyImageEngine.fromWire("ai_horde_sdxl"))
+        assertEquals(ThirdPartyImageEngine.AUTO, ThirdPartyImageEngine.fromWire("unknown"))
+        assertEquals(ThirdPartyImageEngine.AUTO, ThirdPartyImageEngine.fromWire("pollinations_flux"))
+        assertEquals(ThirdPartyImageEngine.AUTO, ThirdPartyImageEngine.fromWire("adobe_firefly_ultra"))
+        assertEquals(ThirdPartyImageEngine.GOOGLE_IMAGE, ThirdPartyImageEngine.fromWire("google_image"))
+        assertEquals(ThirdPartyImageEngine.OPENAI_IMAGE, ThirdPartyImageEngine.fromWire("openai_image"))
 
         assertEquals(null, MultiEngineChatService.parseOpenAiCompatibleText(""))
         assertEquals(null, MultiEngineChatService.parseOpenAiCompatibleText("not json"))
@@ -766,12 +773,25 @@ class StudioModelsAndParserTest {
     fun flagshipEngineEnumsAndUrlSafetyWorkSafely() {
         assertEquals(ChatAiEngine.GOOGLE_SEARCH, ChatAiEngine.fromWire("google_search"))
         assertEquals(ChatAiEngine.EMERGENT, ChatAiEngine.fromWire("emergent"))
-        assertEquals(ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA, ThirdPartyImageEngine.fromWire("adobe_firefly_ultra"))
+        assertEquals(ThirdPartyImageEngine.GOOGLE_IMAGE, ThirdPartyImageEngine.fromWire("mode_1"))
+        assertEquals(ThirdPartyImageEngine.OPENAI_IMAGE, ThirdPartyImageEngine.fromWire("mode_2"))
 
-        assertEquals(2048 to 2048, com.example.data.ai.AdobeFireflyService.fireflyUltraDimensions(AspectRatioOption.SQUARE_1_1))
-        assertEquals(2688 to 1536, com.example.data.ai.AdobeFireflyService.fireflyUltraDimensions(AspectRatioOption.LANDSCAPE_16_9))
-        assertEquals(1536 to 2688, com.example.data.ai.AdobeFireflyService.fireflyUltraDimensions(AspectRatioOption.PORTRAIT_9_16))
-        assertEquals(2304 to 1792, com.example.data.ai.AdobeFireflyService.fireflyUltraDimensions(AspectRatioOption.CLASSIC_4_3))
+        val forbiddenProviderWords = listOf(
+            "veo", "flow", "youtube", "firefly", "flux", "pollinations",
+            "horde", "sdxl", "kixy", "chatgpt", "openai", "pinterest", "google"
+        )
+        ThirdPartyImageEngine.entries.forEach { engine ->
+            val combined = "${engine.labelEn} ${engine.labelHi}".lowercase()
+            forbiddenProviderWords.forEach { word ->
+                assertFalse("Image engine label leaked '$word': $combined", combined.contains(word))
+            }
+        }
+        com.example.data.model.VideoGenerationEngine.entries.forEach { engine ->
+            val combined = "${engine.labelEn} ${engine.labelHi} ${engine.subtitleEn} ${engine.subtitleHi}".lowercase()
+            forbiddenProviderWords.forEach { word ->
+                assertFalse("Video engine label leaked '$word': $combined", combined.contains(word))
+            }
+        }
 
         assertEquals(
             listOf(
@@ -1048,30 +1068,33 @@ class StudioModelsAndParserTest {
         val router = com.example.data.ai.intelligence.AiGenerationRouter
         router.resetForTesting()
 
-        // 1. Separate image & video provider registries
-        assertTrue(router.imageProviders.isNotEmpty())
+        // 1. Separate image & video provider registries with neutral IDs
         assertEquals(
-            listOf("google_flow_veo3", "youtube_studio_engine"),
+            listOf("image_engine_a", "image_engine_b"),
+            router.imageProviders.map { it.id }
+        )
+        assertEquals(
+            listOf("video_engine_a", "video_engine_b"),
             router.videoProviders.map { it.id }
         )
-        assertTrue(router.imageProviders.none { it.id.contains("veo") || it.id.contains("kixy") })
+        assertTrue(router.imageProviders.none { it.id.contains("veo") || it.id.contains("kixy") || it.id.contains("firefly") })
 
         // 2. Circuit-breaker demotes failing provider and promotes healthy fallback
         val t0 = 1_750_000_000_000L
         repeat(3) {
-            router.recordProviderFailure("pollinations_flux", "503 overloaded", t0)
+            router.recordProviderFailure("image_engine_a", "503 overloaded", t0)
         }
         assertEquals(
             com.example.data.ai.intelligence.ProviderHealthStatus.UNAVAILABLE,
-            router.healthStatusFor("pollinations_flux", t0 + 1_000L)
+            router.healthStatusFor("image_engine_a", t0 + 1_000L)
         )
         val chain = router.selectImageProviderChain(
-            preferred = ThirdPartyImageEngine.POLLINATIONS_FLUX,
+            preferred = ThirdPartyImageEngine.GOOGLE_IMAGE,
             nowMs = t0 + 1_000L,
             configuredOverride = { true }
         )
-        assertNotEquals(ThirdPartyImageEngine.POLLINATIONS_FLUX, chain.first())
-        assertEquals(ThirdPartyImageEngine.POLLINATIONS_TURBO, chain.first())
+        assertNotEquals(ThirdPartyImageEngine.GOOGLE_IMAGE, chain.first())
+        assertEquals(ThirdPartyImageEngine.OPENAI_IMAGE, chain.first())
 
         // 3. Sliding-window rate limiter enforces per-user cap
         assertTrue(router.tryAcquireRateLimitSlot("user_42", nowMs = t0, maxPerMinute = 2))

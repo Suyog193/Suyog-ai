@@ -181,8 +181,8 @@ object StudioStrings {
         downloadMp4Cta = "Download MP4",
         cloudVeoStatusTitle = "Studio Video Info",
         costDialogTitle = "Confirm AI Generation",
-        costDialogImageBody = "Generates a brand-new original photo using unlimited third-party open AI image engines (FLUX / Turbo / AI Horde).",
-        costDialogVideoFramesBody = "Generates missing video scene frames using unlimited third-party AI engines and renders your MP4 locally. Ready scenes are skipped automatically.",
+        costDialogImageBody = "Generates a brand-new original HD photo in AI Studio.",
+        costDialogVideoFramesBody = "Generates missing video scene frames in AI Studio and renders your MP4 locally. Ready scenes are skipped automatically.",
         costDialogProceed = "Generate Now",
         vaultTitle = "My Creations",
         vaultSubtitle = "Private Cloud-Synced Creations & Exports",
@@ -194,8 +194,8 @@ object StudioStrings {
         languageSectionTitle = "APP LANGUAGE",
         defaultAspectRatioTitle = "DEFAULT ASPECT RATIO (CLOUD SYNCED)",
         appVersionTitle = "SOFTWARE UPDATE",
-        releaseNotesTitle = "What's new in v3.0.0",
-        releaseNotesSummary = "• Video Studio powered by Google Flow (Veo 3.1) & YouTube Studio Engine (30 FPS smooth MP4 + clear audio + 1-tap YouTube upload)\n• Built-in Share App Link card for WhatsApp, Telegram, Google, Quick Share & Copy Link\n• Enhanced 40–244Hz display refresh rate lock with smoother spring transitions & list recycling\n• Bug fixes, Android 7.0+ audio muxer safety & release APK R8 hardening",
+        releaseNotesTitle = "What's new in v3.1.0",
+        releaseNotesSummary = "• Clean single-prompt box across Image, Video & Voice Studios (plus Gallery upload)\n• Auto-detects ratio, 1K/2K/4K quality, duration, style, language, tone & audio right from your prompt\n• Smart fallback for Video (smooth 30 FPS motion reel with voice & music) and Photo/Background edits\n• Fixed image, video, background & voice errors with zero technical/engine clutter",
         switchAccountCta = "Switch Google Account",
         signOutCta = "Sign Out"
     )
@@ -270,8 +270,8 @@ object StudioStrings {
         downloadMp4Cta = "MP4 डाउनलोड करें",
         cloudVeoStatusTitle = "स्टूडियो वीडियो जानकारी",
         costDialogTitle = "AI जनरेशन की पुष्टि करें",
-        costDialogImageBody = "अनलिमिटेड थर्ड-पार्टी ओपन AI इमेज इंजन (FLUX / Turbo / AI Horde) से नई ओरिजिनल फ़ोटो बनेगी।",
-        costDialogVideoFramesBody = "बचे हुए वीडियो सीन अनलिमिटेड थर्ड-पार्टी AI इंजन से बनेंगे और MP4 आपके फ़ोन में रेंडर होगा। पहले से बने सीन दोबारा नहीं बनेंगे।",
+        costDialogImageBody = "AI स्टूडियो से नई ओरिजिनल HD फ़ोटो बनेगी।",
+        costDialogVideoFramesBody = "बचे हुए वीडियो सीन AI स्टूडियो से बनेंगे और MP4 आपके फ़ोन में रेंडर होगा। पहले से बने सीन दोबारा नहीं बनेंगे।",
         costDialogProceed = "अभी जनरेट करें",
         vaultTitle = "मेरे क्रिएशन",
         vaultSubtitle = "निजी क्लाउड-सिंक्ड क्रिएशन और एक्सपोर्ट",
@@ -283,8 +283,8 @@ object StudioStrings {
         languageSectionTitle = "ऐप की भाषा",
         defaultAspectRatioTitle = "डिफ़ॉल्ट आस्पेक्ट रेशियो (क्लाउड सिंक्ड)",
         appVersionTitle = "सॉफ़्टवेयर अपडेट",
-        releaseNotesTitle = "v3.0.0 में नया क्या है",
-        releaseNotesSummary = "• वीडियो स्टूडियो अब Google Flow (Veo 3.1) और YouTube Studio Engine (30 FPS स्मूथ MP4 + साफ़ ऑडियो + 1-टैप YouTube अपलोड) से लैस\n• WhatsApp, Telegram, Google, Quick Share और Copy Link के लिए नया Share App Link कार्ड\n• और स्मूथ 40–244Hz डिस्प्ले लॉक, सिल्की एनिमेशन व तेज़ स्क्रॉलिंग\n• सभी बग फिक्स, Android 7.0+ ऑडियो सुरक्षा व रिलीज़ APK R8 मजबूती",
+        releaseNotesTitle = "v3.1.0 में नया क्या है",
+        releaseNotesSummary = "• फ़ोटो, वीडियो और वॉइस स्टूडियो में सिर्फ़ एक ही साफ़ प्रॉम्प्ट बॉक्स (+ गैलरी अपलोड)\n• रेशियो, 1K/2K/4K क्वालिटी, समय, स्टाइल, भाषा, टोन और ऑडियो प्रॉम्प्ट से ऑटो-डिटेक्ट\n• वीडियो और बैकग्राउंड एडिट के लिए स्मार्ट फ़ॉलबैक (30 FPS मोशन वीडियो + आवाज़ व म्यूज़िक)\n• फ़ोटो, वीडियो, बैकग्राउंड और वॉइस के सभी एरर फिक्स व साफ़ इंटरफ़ेस",
         switchAccountCta = "Google खाता बदलें",
         signOutCta = "साइन आउट"
     )

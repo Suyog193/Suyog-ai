@@ -1026,41 +1026,37 @@ class GeminiAiService {
             val formatted = when {
                 isFreeTierZero -> {
                     if (language == AppLanguage.HINDI) {
-                        "AI फ़ोटो और सीन जनरेशन के लिए Firebase Blaze (Pay-as-you-go) प्लान ज़रूरी है — Free Tier पर इमेज कोटा 0 है। नीचे 'Enable Blaze Plan' पर टैप करके बिलिंग ऑन करें, या वीडियो के लिए अपने फ़ोन से फ़ोटो चुनें।"
+                        "AI फ़ोटो जनरेशन अभी कोटा की वजह से व्यस्त है। कृपया थोड़ी देर बाद दोबारा कोशिश करें, या गैलरी से फ़ोटो चुनकर बैकग्राउंड/HD एडिट करें।"
                     } else {
-                        "Firebase Free Tier has 0 image-generation quota for Gemini image models. Upgrade Firebase project gen-lang-client-0890278654 to the Blaze plan below to unlock AI photo & AI video frame generation, or pick photos from your phone."
+                        "AI image generation is currently unavailable due to active quota limits. Please retry shortly, or pick a photo from Gallery for instant background and HD editing."
                     }
                 }
                 isQuota -> {
                     if (language == AppLanguage.HINDI) {
-                        "इमेज जनरेशन कोटा पूरा हो गया है। कृपया अपना Firebase Blaze प्लान चेक करें या थोड़ी देर बाद फिर प्रयास करें।"
+                        "इमेज जनरेशन की सीमा अभी पूरी हो गई है। कृपया थोड़ी देर बाद फिर प्रयास करें।"
                     } else {
-                        "Image generation quota exceeded. Verify your Firebase project is on the Blaze plan or wait a moment before retrying."
+                        "Image generation limit reached right now. Please wait a moment and tap Retry."
                     }
                 }
                 e is TimeoutCancellationException -> {
                     if (language == AppLanguage.HINDI) {
-                        "इमेज बनने में ज़्यादा समय लगा (Timeout)। कृपया दोबारा कोशिश करें।"
+                        "इमेज बनने में ज़्यादा समय लगा। कृपया दोबारा कोशिश करें।"
                     } else {
-                        "Image generation timed out. Please retry."
+                        "Image generation took too long. Please tap Retry."
                     }
                 }
                 "app check" in msg -> {
                     if (language == AppLanguage.HINDI) {
-                        "Firebase App Check वेरिफिकेशन फ़ेल हुआ। कृपया इंटरनेट चेक करें और ऐप रीस्टार्ट करें।"
+                        "कनेक्शन वेरिफिकेशन फ़ेल हुआ। कृपया इंटरनेट चेक करें और दोबारा प्रयास करें।"
                     } else {
-                        "Firebase App Check verification failed. Check your connection and retry."
+                        "Connection verification failed. Check your internet and tap Retry."
                     }
                 }
                 else -> {
-                    val clean = e.localizedMessage
-                        ?.lineSequence()
-                        ?.firstOrNull { it.isNotBlank() }
-                        ?.take(180)
-                    clean ?: if (language == AppLanguage.HINDI) {
+                    if (language == AppLanguage.HINDI) {
                         "फ़ोटो जनरेट नहीं हो सकी। कृपया दोबारा प्रयास करें।"
                     } else {
-                        "Image generation failed. Please try again."
+                        "Image generation is temporarily busy. Please tap Retry."
                     }
                 }
             }

@@ -4,7 +4,6 @@ import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
@@ -34,19 +32,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +55,7 @@ import com.example.ai.AIOrchestrator
 import com.example.ai.AIRequest
 import com.example.ai.AIType
 import com.example.data.ai.GeminiAiService
+import com.example.data.ai.intelligence.PromptDirectiveParser
 import com.example.data.local.GuestFeatureType
 import com.example.data.local.GuestQuotaManager
 import com.example.data.model.AppLanguage
@@ -68,8 +64,6 @@ import com.example.ui.components.CuteAiRobotMascot
 import com.example.ui.theme.PastelPeachAccent
 import com.example.ui.theme.PastelPeachBg
 import com.example.ui.theme.PastelPeachBorder
-import com.example.ui.theme.PastelPurpleAccent
-import com.example.ui.theme.PastelSkyAccent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -78,26 +72,10 @@ import java.io.File
 import java.util.Locale
 import kotlin.coroutines.resume
 
-private data class VoiceStylePreset(
-    val id: String,
-    val labelEn: String,
-    val labelHi: String,
-    val pitch: Float,
-    val speed: Float
-)
-
-private val FamilyVoicePresets = listOf(
-    VoiceStylePreset("natural_male", "Natural Male", "नेचुरल मेल वॉइस", pitch = 0.92f, speed = 0.97f),
-    VoiceStylePreset("storyteller", "Storyteller", "कहानीकार", pitch = 0.98f, speed = 0.94f),
-    VoiceStylePreset("narrator", "Cinema Voice", "सिनेमा वॉइस", pitch = 0.80f, speed = 0.90f),
-    VoiceStylePreset("teacher", "Calm Teacher", "शांत शिक्षक", pitch = 0.95f, speed = 0.88f),
-    VoiceStylePreset("robot", "Cute Robot", "क्यूट रोबोट", pitch = 1.24f, speed = 1.05f),
-    VoiceStylePreset("kid", "Cheerful Kid", "खुशमिज़ाज", pitch = 1.32f, speed = 1.02f)
-)
-
 /**
- * Simple, friendly, real AI Voice Generator powered by Android's native Text-to-Speech synthesizer
- * + Gemini AI script writer, with real WAV audio file generation, playback, and sharing.
+ * Minimal single-prompt Voice Studio:
+ * Users type what should be spoken (and optionally tone cues like "deep slow voice: ...").
+ * Language, tone, pitch & speed are auto-detected with zero option chips or sliders.
  */
 @Composable
 fun VoiceStudioScreen(
@@ -121,15 +99,14 @@ fun VoiceStudioScreen(
         }
     }
 
-    var voiceLang by remember(currentLanguage) { mutableStateOf(currentLanguage) }
-    var selectedPreset by remember { mutableStateOf(FamilyVoicePresets.first()) }
-    var speechRate by remember { mutableFloatStateOf(selectedPreset.speed) }
-    var voicePitch by remember { mutableFloatStateOf(selectedPreset.pitch) }
-    var isWritingScript by remember { mutableStateOf(false) }
+    val detectedDirectives = remember(scriptText, currentLanguage) {
+        PromptDirectiveParser.parseVoicePrompt(scriptText, currentLanguage)
+    }
+
     var isGeneratingAudio by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var generatedWavFile by remember { mutableStateOf<File?>(null) }
-    var lastVoiceProviderLabel by remember { mutableStateOf("") }
+    var lastDetectedToneLabel by remember { mutableStateOf("") }
 
     val mediaPlayerRef = remember { mutableStateOf<MediaPlayer?>(null) }
 
@@ -169,7 +146,7 @@ fun VoiceStudioScreen(
             isPlaying = true
         } catch (e: Exception) {
             onShowSnackbar(
-                if (isHindi) "ऑडियो चलाने में समस्या आई।" else "Could not play audio: ${e.localizedMessage ?: "unknown error"}"
+                if (isHindi) "ऑडियो चलाने में समस्या आई।" else "Could not play audio right now."
             )
         }
     }
@@ -198,15 +175,15 @@ fun VoiceStudioScreen(
                 CuteAiRobotMascot(size = 64.dp)
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (isHindi) "AI वॉइस जनरेटर" else "AI Voice Generator",
+                        text = if (isHindi) "वॉइस स्टूडियो" else "Voice Studio",
                         style = MaterialTheme.typography.titleLarge,
                         color = PastelPeachAccent
                     )
                     Text(
                         text = if (isHindi) {
-                            "कुछ भी लिखें और प्यारी AI आवाज़ में सुनें और शेयर करें!"
+                            "बस लिखें — भाषा और आवाज़ का टोन अपने-आप सेट हो जाएगा"
                         } else {
-                            "Type anything and turn it into friendly spoken audio you can play and share!"
+                            "Just type — language & voice tone are auto-detected"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -215,7 +192,7 @@ fun VoiceStudioScreen(
             }
         }
 
-        // Script Input + AI Writer helper
+        // Single Prompt Box + Generate Button
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -225,199 +202,50 @@ fun VoiceStudioScreen(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isHindi) "बोलने के लिए टेक्स्ट लिखें" else "What should the voice say?",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    OutlinedButton(
-                        onClick = {
-                            if (isGuestMode && !guestQuotaManager.canUseFeatureInGuestMode()) {
-                                onGuestLimitReached()
-                                return@OutlinedButton
-                            }
-                            scope.launch {
-                                isWritingScript = true
-                                try {
-                                    val idea = scriptText.trim().ifBlank {
-                                        if (voiceLang == AppLanguage.HINDI) "एक प्यारी छोटी कहानी की शुरुआत" else "A cheerful short story intro for kids and families"
-                                    }
-                                    val generatedScript = if (aiOrchestrator != null) {
-                                        val orchestrated = aiOrchestrator.generate(
-                                            AIRequest(
-                                                type = AIType.VOICE,
-                                                prompt = idea,
-                                                metadata = mapOf(
-                                                    "mode" to "script",
-                                                    "language" to voiceLang.wireValue
-                                                )
-                                            )
-                                        )
-                                        if (orchestrated.success && !orchestrated.output.isNullOrBlank()) {
-                                            orchestrated.output.trim()
-                                        } else {
-                                            throw IllegalStateException(orchestrated.error ?: "Voice script failed")
-                                        }
-                                    } else {
-                                        val result = aiService.streamChatTurn(
-                                            mode = com.example.data.model.ChatWorkspaceMode.CHAT,
-                                            historyMessages = emptyList(),
-                                            userPrompt = if (voiceLang == AppLanguage.HINDI) {
-                                                "इस विषय पर 2 से 3 सरल, प्यारी और बोलने लायक हिंदी पंक्तियाँ लिखें (बिना स्टार या इमोजी के): $idea"
-                                            } else {
-                                                "Write a warm, friendly 2-3 sentence voiceover script (plain text only, no markdown or emojis) about: $idea"
-                                            },
-                                            attachedImage = null,
-                                            preferredLanguage = voiceLang,
-                                            onChunk = {}
-                                        )
-                                        result.text.trim()
-                                    }
-                                    scriptText = generatedScript
-                                    if (isGuestMode) guestQuotaManager.recordUsage(GuestFeatureType.CHAT)
-                                } catch (e: Exception) {
-                                    onShowSnackbar(
-                                        if (isHindi) "AI स्क्रिप्ट नहीं लिख सका। कृपया इंटरनेट जांचें।"
-                                        else "Could not write script right now. Check your internet."
-                                    )
-                                } finally {
-                                    isWritingScript = false
-                                }
-                            }
-                        },
-                        enabled = !isWritingScript && !isGeneratingAudio,
-                        shape = RoundedCornerShape(18.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("voice_ai_write_script_button")
-                    ) {
-                        if (isWritingScript) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = PastelPurpleAccent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isHindi) "AI से लिखवाएं" else "Write with AI",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-
                 OutlinedTextField(
                     value = scriptText,
                     onValueChange = { scriptText = it },
+                    label = {
+                        Text(if (isHindi) "टेक्स्ट लिखें" else "Voice Prompt")
+                    },
                     placeholder = {
                         Text(
-                            if (isHindi) "जैसे: नमस्ते दोस्तों! आज हम एक मज़ेदार कहानी सुनेंगे…"
-                            else "Example: Hello friends! Welcome to our magical bedtime story…"
+                            if (isHindi) {
+                                "जैसे: नमस्ते दोस्तों! या deep slow voice: Welcome back…"
+                            } else {
+                                "e.g. Hello friends! Or deep slow voice: Welcome to the story…"
+                            }
                         )
                     },
-                    minLines = 3,
-                    maxLines = 6,
+                    minLines = 4,
+                    maxLines = 8,
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("voice_script_input")
                 )
 
-                // Voice Language & Style Presets
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Read-only auto-detected language & tone badge
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    AppLanguage.entries.forEach { lang ->
-                        FilterChip(
-                            selected = voiceLang == lang,
-                            onClick = { voiceLang = lang },
-                            label = { Text(lang.nativeLabel) },
-                            modifier = Modifier.testTag("voice_lang_${lang.wireValue}")
-                        )
-                    }
-                }
-
-                Text(
-                    text = if (isHindi) "आवाज़ का स्टाइल चुनें" else "Pick a Voice Style",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FamilyVoicePresets.forEach { preset ->
-                        FilterChip(
-                            selected = selectedPreset.id == preset.id,
-                            onClick = {
-                                selectedPreset = preset
-                                speechRate = preset.speed
-                                voicePitch = preset.pitch
-                            },
-                            label = { Text(if (isHindi) preset.labelHi else preset.labelEn) },
-                            modifier = Modifier.testTag("voice_preset_${preset.id}")
-                        )
-                    }
-                }
-
-                // Simple Speed & Pitch sliders
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (isHindi) "बोलने की गति" else "Voice Speed",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2fx", speechRate),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PastelSkyAccent
-                        )
-                    }
-                    Slider(
-                        value = speechRate,
-                        onValueChange = { speechRate = it },
-                        valueRange = 0.65f..1.45f
+                    Text(
+                        text = buildString {
+                            append(if (isHindi) "ऑटो: " else "Auto: ")
+                            append(detectedDirectives.language.nativeLabel)
+                            append(" · ")
+                            append(if (isHindi) detectedDirectives.toneLabelHi else detectedDirectives.toneLabelEn)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = if (isHindi) "आवाज़ की टोन (पिच)" else "Voice Tone (Pitch)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.2fx", voicePitch),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = PastelPurpleAccent
-                        )
-                    }
-                    Slider(
-                        value = voicePitch,
-                        onValueChange = { voicePitch = it },
-                        valueRange = 0.65f..1.50f
-                    )
-                }
-
-                // Big Rounded Generate Voice Button
                 Button(
                     onClick = {
                         val clean = scriptText.trim()
@@ -431,53 +259,60 @@ fun VoiceStudioScreen(
                             onGuestLimitReached()
                             return@Button
                         }
+                        val directives = PromptDirectiveParser.parseVoicePrompt(clean, currentLanguage)
                         stopPlayback()
                         scope.launch {
                             isGeneratingAudio = true
                             try {
-                                val preferMale = selectedPreset.id in setOf("natural_male", "storyteller", "narrator", "teacher")
-                                val synthesizedPair: Pair<File?, String> = if (aiOrchestrator != null) {
+                                val audioFile: File? = if (aiOrchestrator != null) {
                                     val res = aiOrchestrator.generate(
                                         AIRequest(
                                             type = AIType.VOICE,
-                                            prompt = clean,
+                                            prompt = directives.spokenText,
                                             metadata = mapOf(
                                                 "mode" to "audio",
-                                                "language" to voiceLang.wireValue,
-                                                "pitch" to voicePitch.toString(),
-                                                "speed" to speechRate.toString(),
-                                                "preferMale" to preferMale.toString(),
+                                                "language" to directives.language.wireValue,
+                                                "pitch" to directives.pitch.toString(),
+                                                "speed" to directives.speed.toString(),
+                                                "preferMale" to directives.preferMale.toString(),
                                                 "allowDuplicate" to "true"
                                             )
                                         )
                                     )
-                                    val file = res.output?.let { File(it) }?.takeIf { res.success && it.exists() }
-                                    file to (res.providerUsed ?: "Natural Male Voice")
-                                } else {
-                                    val fallbackFile = synthesizeVoiceToWavFile(
+                                    val orchFile = res.output?.let { File(it) }?.takeIf { res.success && it.exists() && it.length() > 64L }
+                                    orchFile ?: synthesizeVoiceToWavFile(
                                         context = context,
-                                        text = clean,
-                                        language = voiceLang,
-                                        pitch = voicePitch,
-                                        speed = speechRate,
-                                        preferMale = preferMale
+                                        text = directives.spokenText,
+                                        language = directives.language,
+                                        pitch = directives.pitch,
+                                        speed = directives.speed,
+                                        preferMale = directives.preferMale
                                     )
-                                    fallbackFile to "Android Natural Male TTS"
+                                } else {
+                                    synthesizeVoiceToWavFile(
+                                        context = context,
+                                        text = directives.spokenText,
+                                        language = directives.language,
+                                        pitch = directives.pitch,
+                                        speed = directives.speed,
+                                        preferMale = directives.preferMale
+                                    )
                                 }
-                                val audioFile = synthesizedPair.first
                                 if (audioFile != null && audioFile.exists() && audioFile.length() > 64L) {
                                     generatedWavFile = audioFile
-                                    lastVoiceProviderLabel = synthesizedPair.second
+                                    lastDetectedToneLabel = "${directives.language.nativeLabel} · ${
+                                        if (isHindi) directives.toneLabelHi else directives.toneLabelEn
+                                    }"
                                     if (isGuestMode) guestQuotaManager.recordUsage(GuestFeatureType.CHAT)
                                     playAudioFile(audioFile)
                                     onShowSnackbar(
-                                        if (isHindi) "AI वॉइस तैयार है! अब सुनें, डाउनलोड या शेयर करें।"
-                                        else "AI Voice ready (${synthesizedPair.second})! Playing now."
+                                        if (isHindi) "वॉइस तैयार है! अब सुनें, सेव या शेयर करें।"
+                                        else "Voice ready! Playing now."
                                     )
                                 } else {
                                     onShowSnackbar(
-                                        if (isHindi) "इस डिवाइस पर TTS वॉइस इंजन उपलब्ध नहीं है।"
-                                        else "Voice engine is unavailable right now. Please retry."
+                                        if (isHindi) "इस डिवाइस पर वॉइस इंजन उपलब्ध नहीं है।"
+                                        else "Voice engine is unavailable on this device right now."
                                     )
                                 }
                             } finally {
@@ -503,12 +338,12 @@ fun VoiceStudioScreen(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text(if (isHindi) "वॉइस बनाई जा रही है…" else "Creating AI Voice…")
+                        Text(if (isHindi) "वॉइस बनाई जा रही है…" else "Creating Voice…")
                     } else {
                         Icon(imageVector = Icons.Filled.RecordVoiceOver, contentDescription = null)
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = if (isHindi) "AI आवाज़ बनाएं और सुनें" else "Generate & Play Voice",
+                            text = if (isHindi) "आवाज़ बनाएं और सुनें" else "Generate & Play Voice",
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
@@ -552,14 +387,13 @@ fun VoiceStudioScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isHindi) "आपकी AI वॉइस तैयार है" else "Your AI Voice Clip",
+                                text = if (isHindi) "आपकी वॉइस तैयार है" else "Your Voice Clip",
                                 style = MaterialTheme.typography.titleSmall
                             )
                             Text(
                                 text = buildString {
-                                    append(if (isHindi) selectedPreset.labelHi else selectedPreset.labelEn)
-                                    if (lastVoiceProviderLabel.isNotBlank()) append(" · ").append(lastVoiceProviderLabel)
-                                    append(" · ").append((audioFile.length() / 1024).coerceAtLeast(1)).append(" KB ").append(audioExt)
+                                    if (lastDetectedToneLabel.isNotBlank()) append(lastDetectedToneLabel).append(" · ")
+                                    append((audioFile.length() / 1024).coerceAtLeast(1)).append(" KB ").append(audioExt)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -578,6 +412,7 @@ fun VoiceStudioScreen(
                             shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .testTag("voice_play_stop_button")
                         ) {
                             Icon(
@@ -594,7 +429,7 @@ fun VoiceStudioScreen(
                                     val saved = StudioMediaExporter.saveAudioToDownloads(
                                         context = context,
                                         sourceFile = audioFile,
-                                        displayTitle = scriptText.take(28).ifBlank { "suyog_ai_voice" }
+                                        displayTitle = scriptText.take(28).ifBlank { "suyog_voice" }
                                     )
                                     saved.onSuccess { path ->
                                         onShowSnackbar(
@@ -608,7 +443,9 @@ fun VoiceStudioScreen(
                             },
                             shape = RoundedCornerShape(18.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.testTag("voice_download_button")
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("voice_download_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Download,
@@ -624,7 +461,7 @@ fun VoiceStudioScreen(
                                     context = context,
                                     file = audioFile,
                                     mimeType = audioMime,
-                                    chooserTitle = if (isHindi) "AI वॉइस शेयर करें" else "Share AI Voice"
+                                    chooserTitle = if (isHindi) "वॉइस शेयर करें" else "Share Voice"
                                 )
                                 if (!ok) {
                                     onShowSnackbar(if (isHindi) "ऑडियो शेयर नहीं हो सका।" else "Could not open share sheet.")
@@ -632,7 +469,9 @@ fun VoiceStudioScreen(
                             },
                             shape = RoundedCornerShape(18.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier.testTag("voice_share_button")
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("voice_share_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Share,
@@ -676,10 +515,23 @@ private suspend fun synthesizeVoiceToWavFile(
                     finish(false)
                     return@TextToSpeech
                 }
-                val locale = if (language == AppLanguage.HINDI) Locale.forLanguageTag("hi-IN") else Locale.US
-                tts.language = locale
+                val preferredLocale = if (language == AppLanguage.HINDI) Locale.forLanguageTag("hi-IN") else Locale.US
+                var activeLocale = preferredLocale
+                val langSupport = runCatching { tts.setLanguage(preferredLocale) }
+                    .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                if (langSupport == TextToSpeech.LANG_MISSING_DATA || langSupport == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    val deviceLocale = Locale.getDefault()
+                    val deviceSupport = runCatching { tts.setLanguage(deviceLocale) }
+                        .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                    activeLocale = if (deviceSupport != TextToSpeech.LANG_MISSING_DATA && deviceSupport != TextToSpeech.LANG_NOT_SUPPORTED) {
+                        deviceLocale
+                    } else {
+                        runCatching { tts.setLanguage(Locale.US) }
+                        Locale.US
+                    }
+                }
                 if (preferMale) {
-                    com.example.ai.DefaultCloudTtsProvider.selectPreferredMaleVoice(tts, locale)?.let { maleVoice ->
+                    com.example.ai.DefaultCloudTtsProvider.selectPreferredMaleVoice(tts, activeLocale)?.let { maleVoice ->
                         runCatching { tts.voice = maleVoice }
                     }
                 }

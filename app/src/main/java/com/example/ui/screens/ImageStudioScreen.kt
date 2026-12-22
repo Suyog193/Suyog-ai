@@ -7,7 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,7 +42,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -52,11 +49,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,16 +72,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.ai.intelligence.PromptDirectiveParser
 import com.example.data.model.AppLanguage
 import com.example.data.model.AspectRatioOption
-import com.example.data.model.ImageResolutionOption
-import com.example.data.model.ImageSpeedMode
-import com.example.data.model.StudioStylePresets
-import com.example.data.model.ThirdPartyImageEngine
 import com.example.media.StudioMediaExporter
 import com.example.ui.components.FullScreenMediaContent
 import com.example.ui.components.FullScreenMediaViewerDialog
-import com.example.ui.components.SmartReferenceResearchPanel
 import com.example.ui.components.SuyogSymbolIcon
 import com.example.ui.i18n.LocalStudioStrings
 import com.example.ui.theme.ElectricCyan
@@ -96,6 +87,11 @@ import com.example.ui.viewmodel.ImageGenUiState
 import com.example.ui.viewmodel.MediaStudioViewModel
 import java.io.File
 
+/**
+ * Minimal single-prompt Image Studio:
+ * Users describe ratio, quality, style & exclusions right inside ONE prompt box.
+ * Smart HD defaults apply automatically when not specified, plus optional Gallery upload for photo/background edits.
+ */
 @Composable
 fun ImageStudioScreen(
     viewModel: MediaStudioViewModel,
@@ -111,6 +107,11 @@ fun ImageStudioScreen(
     val strings = LocalStudioStrings.current
     val uiModel by viewModel.imageState.collectAsStateWithLifecycle()
     val scrollState = rememberScrollState()
+    val isHindi = currentLanguage == AppLanguage.HINDI
+
+    val parsedDirectives = remember(uiModel.prompt) {
+        PromptDirectiveParser.parseImagePrompt(uiModel.prompt)
+    }
 
     fun dismissKeyboard() {
         focusManager.clearFocus()
@@ -130,6 +131,13 @@ fun ImageStudioScreen(
         }
     }
 
+    val previewRatio = when (if (uiModel.prompt.isNotBlank()) parsedDirectives.aspectRatio else uiModel.selectedAspectRatio) {
+        AspectRatioOption.LANDSCAPE_16_9 -> 16f / 9f
+        AspectRatioOption.PORTRAIT_9_16 -> 3f / 4f
+        AspectRatioOption.SQUARE_1_1 -> 1f
+        AspectRatioOption.CLASSIC_4_3 -> 4f / 3f
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -143,7 +151,7 @@ fun ImageStudioScreen(
                 .widthIn(max = 720.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
+            // Minimal Header + Gallery Photo Upload
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -155,10 +163,10 @@ fun ImageStudioScreen(
                         style = MaterialTheme.typography.headlineMedium
                     )
                     Text(
-                        text = if (currentLanguage == AppLanguage.HINDI) {
-                            "अनलिमिटेड 3P AI फ़ोटो · ${uiModel.selectedEngine.labelHi} · ${uiModel.selectedResolution.wireValue}"
+                        text = if (isHindi) {
+                            "बस प्रॉम्प्ट लिखें — रेशियो, क्वालिटी और स्टाइल अपने-आप समझ आएगा"
                         } else {
-                            "Unlimited 3P AI Photo · ${uiModel.selectedEngine.labelEn} · ${uiModel.selectedResolution.wireValue}"
+                            "Write everything in one prompt — smart HD auto-detect"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = ElectricCyan
@@ -170,7 +178,9 @@ fun ImageStudioScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    modifier = Modifier.testTag("image_pick_reference_button")
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("image_pick_reference_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PhotoLibrary,
@@ -194,14 +204,7 @@ fun ImageStudioScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(
-                            when (uiModel.selectedAspectRatio) {
-                                AspectRatioOption.LANDSCAPE_16_9 -> 16f / 9f
-                                AspectRatioOption.PORTRAIT_9_16 -> 3f / 4f
-                                AspectRatioOption.SQUARE_1_1 -> 1f
-                                AspectRatioOption.CLASSIC_4_3 -> 4f / 3f
-                            }
-                        )
+                        .aspectRatio(previewRatio)
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
@@ -231,7 +234,11 @@ fun ImageStudioScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = strings.readyToSynthesizeHint,
+                                    text = if (isHindi) {
+                                        "रेशियो, 4K/HD, स्टाइल या फोटो एडिट सीधे नीचे प्रॉम्प्ट में लिखें।"
+                                    } else {
+                                        "Mention ratio (9:16, 16:9), quality (4K/HD), or style right in the prompt."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -254,16 +261,6 @@ fun ImageStudioScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = ElectricCyan
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) {
-                                        "${uiModel.selectedResolution.wireValue} · ${uiModel.selectedStyle} तैयार हो रहा है…"
-                                    } else {
-                                        "Target ${uiModel.selectedResolution.wireValue} · ${uiModel.selectedStyle}"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
 
@@ -281,7 +278,6 @@ fun ImageStudioScreen(
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
-                                // Side Download shortcut right on the rendered image
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.65f),
                                     shape = CircleShape,
@@ -302,7 +298,6 @@ fun ImageStudioScreen(
                                         )
                                     }
                                 }
-                                // Verified dimensions & tap-to-view badge
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.68f),
                                     shape = RoundedCornerShape(999.dp),
@@ -326,74 +321,13 @@ fun ImageStudioScreen(
                                         }
                                         Text(
                                             text = if (verifiedLabel != null) {
-                                                if (currentLanguage == AppLanguage.HINDI) "$verifiedLabel · देखें" else "$verifiedLabel · Tap to view"
+                                                if (isHindi) "$verifiedLabel · देखें" else "$verifiedLabel · Tap to view"
                                             } else {
-                                                if (currentLanguage == AppLanguage.HINDI) "फ़ुल स्क्रीन देखें" else "Tap to view"
+                                                if (isHindi) "फ़ुल स्क्रीन देखें" else "Tap to view"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color.White
                                         )
-                                    }
-                                }
-                                // Automated Vision AI Quality Control Badge
-                                state.qualityReport?.let { qc ->
-                                    Surface(
-                                        color = if (qc.passed) {
-                                            StudioSuccess.copy(alpha = 0.88f)
-                                        } else {
-                                            MaterialTheme.colorScheme.error.copy(alpha = 0.90f)
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        modifier = Modifier
-                                            .align(Alignment.TopStart)
-                                            .padding(10.dp)
-                                            .testTag("image_vision_qc_badge")
-                                    ) {
-                                        val timeSuffix = if (state.generationTimeMs > 0L) {
-                                            String.format(java.util.Locale.US, " · %.1fs", state.generationTimeMs / 1000.0)
-                                        } else {
-                                            ""
-                                        }
-                                        Text(
-                                            text = if (qc.visionEvaluated) {
-                                                "AI QC ${qc.score}%$timeSuffix"
-                                            } else {
-                                                "QC ${qc.score}%$timeSuffix"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.Black,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                                // Verified Google Reference Grounding Badge
-                                state.googleReferenceTitle?.takeIf { it.isNotBlank() }?.let { refTitle ->
-                                    Surface(
-                                        color = Color.Black.copy(alpha = 0.72f),
-                                        shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.7f)),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(10.dp)
-                                            .testTag("image_google_ref_badge")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.TravelExplore,
-                                                contentDescription = null,
-                                                tint = ElectricCyan,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = "Google Ref · ${refTitle.take(24)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -412,19 +346,15 @@ fun ImageStudioScreen(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) {
-                                        "फ़ोटो जनरेट नहीं हो सकी"
-                                    } else {
-                                        "Third-Party Engine Busy"
-                                    },
+                                    text = if (isHindi) "फ़ोटो तैयार नहीं हो सकी" else "Photo Unavailable Right Now",
                                     style = MaterialTheme.typography.titleMedium
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) {
-                                        "नीचे दूसरा थर्ड-पार्टी इंजन चुनें या दोबारा प्रयास करें।"
+                                    text = if (isHindi) {
+                                        "दोबारा कोशिश करें या गैलरी फ़ोटो अपलोड करके एडिट करें।"
                                     } else {
-                                        "Switch third-party engine or tap Retry below."
+                                        "Tap Retry or upload a gallery photo to edit instantly."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -435,7 +365,7 @@ fun ImageStudioScreen(
                 }
             }
 
-            // Adaptive Third-Party Retry & Engine Switch Error Card
+            // Clean neutral error banner with Retry
             val errorState = uiModel.genState as? ImageGenUiState.Error
             if (errorState != null) {
                 Surface(
@@ -461,33 +391,12 @@ fun ImageStudioScreen(
                             Button(
                                 onClick = {
                                     dismissKeyboard()
-                                    val nextEngine = when (uiModel.selectedEngine) {
-                                        ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA -> ThirdPartyImageEngine.POLLINATIONS_FLUX
-                                        ThirdPartyImageEngine.POLLINATIONS_TURBO -> ThirdPartyImageEngine.AI_HORDE_SDXL
-                                        ThirdPartyImageEngine.AI_HORDE_SDXL -> ThirdPartyImageEngine.ADOBE_FIREFLY_ULTRA
-                                        else -> ThirdPartyImageEngine.POLLINATIONS_TURBO
-                                    }
-                                    viewModel.updateImageEngine(nextEngine)
                                     viewModel.generateImage(context, currentLanguage)
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ElectricCyan,
                                     contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("image_switch_engine_button")
-                            ) {
-                                Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) "दूसरा 3P इंजन" else "Try Alt 3P"
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    dismissKeyboard()
-                                    viewModel.generateImage(context, currentLanguage)
-                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -499,16 +408,33 @@ fun ImageStudioScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (currentLanguage == AppLanguage.HINDI) "फिर से प्रयास" else "Retry Photo"
+                                Text(if (isHindi) "फिर से प्रयास" else "Retry")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    referencePicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("image_error_gallery_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PhotoLibrary,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
                                 )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isHindi) "गैलरी फ़ोटो" else "Edit Photo")
                             }
                         }
                     }
                 }
             }
 
-            // Action Bar when Image Generated & Verified
+            // Verified output actions
             val successState = uiModel.genState as? ImageGenUiState.Success
             if (successState != null && successState.validatedInfo != null) {
                 Row(
@@ -547,7 +473,7 @@ fun ImageStudioScreen(
                     ) {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (currentLanguage == AppLanguage.HINDI) "फिर बनाएं" else "Regenerate")
+                        Text(if (isHindi) "फिर बनाएं" else "Regenerate")
                     }
                     IconButton(
                         onClick = {
@@ -579,101 +505,61 @@ fun ImageStudioScreen(
                 }
             }
 
-            // Reference Image Strip — Exact Gallery Photo Editing Mode (like ChatGPT / Gemini)
+            // Compact Gallery Reference Photo Indicator (no option chip walls)
             uiModel.referenceBitmap?.let { refBmp ->
-                val isHindi = currentLanguage == AppLanguage.HINDI
-                val quickEditActions = if (isHindi) {
-                    listOf(
-                        "सफ़ेद बैकग्राउंड" to "Background clean aur pure white kar do, mera chehra aur subject bilkul same rakho",
-                        "बैकग्राउंड ब्लर" to "Background DSLR portrait blur kar do, main subject sharp rakho",
-                        "ऑब्जेक्ट हटाएं" to "Photo ke piche se unwanted person ya extra object hata do aur natural fill karo",
-                        "स्टूडियो बैकग्राउंड" to "Clean professional studio background laga do, mera face aur kapde same rakho",
-                        "HD क्लियर करें" to "Photo ki lighting aur HD clarity enhance kar do, face natural rakho"
-                    )
-                } else {
-                    listOf(
-                        "Clean White BG" to "Clean and remove the background, replace with a crisp pure white background while keeping the exact subject untouched",
-                        "Blur Background" to "Apply natural DSLR portrait background blur while keeping the main subject sharp and identical",
-                        "Remove Subject" to "Remove the unwanted background person or extra object cleanly and fill naturally without altering the main subject",
-                        "Studio Backdrop" to "Replace background with a clean soft professional studio backdrop while keeping face and clothes identical",
-                        "HD Enhance" to "Enhance lighting, sharpness, and HD clarity naturally without changing the person"
-                    )
-                }
-
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.55f)),
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                bitmap = refBmp.asImageBitmap(),
-                                contentDescription = "Selected gallery photo for exact editing",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isHindi) "गैलरी फ़ोटो एडिट मोड ऑन" else "Exact Gallery Photo Edit Active",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = ElectricCyan
-                                )
-                                Text(
-                                    text = if (isHindi) {
-                                        "आपकी यही असली फ़ोटो एडिट होगी (बैकग्राउंड क्लीन, सब्जेक्ट हटाएं या कोई भी बदलाव)।"
-                                    } else {
-                                        "Edits your exact selected photo (clean BG, remove subject/object, retouch) without changing who you are."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = { viewModel.clearReferenceImage() },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Remove reference photo")
-                            }
-                        }
-
-                        Row(
+                        Image(
+                            bitmap = refBmp.asImageBitmap(),
+                            contentDescription = "Selected gallery photo for editing",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isHindi) "गैलरी फ़ोटो जुड़ा हुआ है" else "Gallery Photo Attached",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ElectricCyan
+                            )
+                            Text(
+                                text = if (isHindi) {
+                                    "प्रॉम्प्ट में लिखें क्या बदलना है (जैसे: white background, sunset background, blur background, enhance hd)।"
+                                } else {
+                                    "Type your edit below (e.g. white background, sunset background, blur background, enhance hd)."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.clearReferenceImage() },
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            quickEditActions.forEachIndexed { idx, (label, promptText) ->
-                                FilterChip(
-                                    selected = uiModel.prompt.equals(promptText, ignoreCase = true),
-                                    onClick = {
-                                        dismissKeyboard()
-                                        viewModel.updateImagePrompt(promptText)
-                                    },
-                                    label = { Text(label) },
-                                    modifier = Modifier.testTag("photo_quick_edit_chip_$idx")
-                                )
-                            }
+                            Icon(Icons.Filled.Close, contentDescription = "Remove selected photo")
                         }
                     }
                 }
             }
 
-            // Prompt Editor (auto-hides keyboard on IME Search/Done)
+            // Single Prompt Box (ratio, quality, style & exclusions all auto-detected here)
             OutlinedTextField(
                 value = uiModel.prompt,
                 onValueChange = { viewModel.updateImagePrompt(it) },
                 label = {
                     Text(
                         if (uiModel.referenceBitmap != null) {
-                            if (currentLanguage == AppLanguage.HINDI) "फ़ोटो में क्या एडिट करना है लिखें" else "Describe exact photo edit"
+                            if (isHindi) "फ़ोटो एडिट प्रॉम्प्ट" else "Photo Edit Prompt"
                         } else {
                             strings.visualPromptLabel
                         }
@@ -682,20 +568,20 @@ fun ImageStudioScreen(
                 placeholder = {
                     Text(
                         if (uiModel.referenceBitmap != null) {
-                            if (currentLanguage == AppLanguage.HINDI) {
-                                "जैसे: बैकग्राउंड साफ़ और सफ़ेद कर दो, या पीछे खड़ा व्यक्ति हटा दो…"
+                            if (isHindi) {
+                                "जैसे: sunset background laga do aur face bilkul same rakho…"
                             } else {
-                                "e.g. Clean white background, remove the person behind me, or blur the background…"
+                                "e.g. Replace with sunset beach background, keep face exact…"
                             }
-                        } else if (currentLanguage == AppLanguage.HINDI) {
-                            "जो आप बनाना चाहते हैं वही लिखें (हिंदी, Hinglish या English में)…"
+                        } else if (isHindi) {
+                            "जैसे: 9:16 4K cinematic portrait of tiger in rain, no text…"
                         } else {
-                            "Describe exactly what you want to create (English, Hindi, or Hinglish)…"
+                            "e.g. 9:16 4K cinematic mountain sunrise, no watermark…"
                         }
                     )
                 },
                 minLines = 3,
-                maxLines = 5,
+                maxLines = 6,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
@@ -717,421 +603,61 @@ fun ImageStudioScreen(
                     .testTag("image_prompt_input")
             )
 
-            // MODULE 1 & 3: Negative Prompt (Exclude unwanted objects) + Vision QC toggle
-            OutlinedTextField(
-                value = uiModel.negativePrompt,
-                onValueChange = { viewModel.updateImageNegativePrompt(it) },
-                label = {
-                    Text(
-                        if (currentLanguage == AppLanguage.HINDI) {
-                            "नेगेटिव प्रॉम्प्ट (क्या नहीं चाहिए - वैकल्पिक)"
-                        } else {
-                            "Negative Prompt — Exclude unwanted objects (optional)"
+            // Read-only auto-detected directive summary (zero interactive chip walls)
+            if (uiModel.referenceBitmap == null) {
+                Text(
+                    text = buildString {
+                        append(if (isHindi) "ऑटो सेटिंग: " else "Auto: ")
+                        append(parsedDirectives.aspectRatio.wireValue)
+                        append(" · ")
+                        append(parsedDirectives.resolution.wireValue)
+                        append(" · ")
+                        append(parsedDirectives.stylePreset)
+                        if (parsedDirectives.negativePrompt.isNotBlank()) {
+                            append(" · ")
+                            append(if (isHindi) "हटाएं: " else "No: ")
+                            append(parsedDirectives.negativePrompt.take(28))
                         }
-                    )
-                },
-                placeholder = {
-                    Text(
-                        if (currentLanguage == AppLanguage.HINDI) {
-                            "जैसे: no human, no text, no watermark, no extra objects"
-                        } else {
-                            "e.g. no human, no face, no watermark, no text, no clutter"
-                        }
-                    )
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ElectricCyan,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("image_negative_prompt_input")
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = uiModel.qualityControlEnabled,
-                    onClick = { viewModel.toggleImageQualityControl(!uiModel.qualityControlEnabled) },
-                    label = {
-                        Text(
-                            if (currentLanguage == AppLanguage.HINDI) {
-                                if (uiModel.qualityControlEnabled) "AI विज़न QC: चालू" else "AI विज़न QC: बंद"
-                            } else {
-                                if (uiModel.qualityControlEnabled) "Vision AI Quality Check: ON" else "Vision AI Quality Check: OFF"
-                            }
-                        )
                     },
-                    modifier = Modifier.testTag("image_qc_toggle_chip")
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
 
-            // MODULE 3: Optional Enhanced Prompt Intelligence Preview Card
-            uiModel.enhancedPlanPreview?.let { plan ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                    border = BorderStroke(
-                        1.dp,
-                        if (plan.hasContradiction) MaterialTheme.colorScheme.error else ElectricCyan.copy(alpha = 0.5f)
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("image_enhanced_preview_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (currentLanguage == AppLanguage.HINDI) {
-                                    "स्मार्ट एन्हांस्ड प्रॉम्प्ट प्रीव्यू"
-                                } else {
-                                    "Smart Enhanced Prompt Preview"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = ElectricCyan
-                            )
-                            Text(
-                                text = "Subject: ${plan.mainSubject.take(28)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (plan.hasContradiction && plan.clarificationQuestion.isNotBlank()) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = plan.clarificationQuestion,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = plan.enhancedPrompt,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (plan.negativePrompt.isNotBlank()) {
-                            Text(
-                                text = "Auto-Exclude: ${plan.negativePrompt}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            TextButton(
-                                onClick = { viewModel.dismissImageEnhancedPreview() },
-                                modifier = Modifier.testTag("image_preview_dismiss_button")
-                            ) {
-                                Text(if (currentLanguage == AppLanguage.HINDI) "बंद करें" else "Dismiss")
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Button(
-                                onClick = { viewModel.applyImageEnhancedPreviewToPrompt() },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier.testTag("image_preview_apply_button")
-                            ) {
-                                Text(if (currentLanguage == AppLanguage.HINDI) "लागू करें" else "Apply Prompt")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // MODULE 2: Generation Speed vs Quality Mode Selector (Fast / Balanced / High Quality)
-            Text(
-                text = if (currentLanguage == AppLanguage.HINDI) "स्पीड और क्वालिटी मोड" else "SPEED & QUALITY MODE",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ImageSpeedMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = uiModel.speedMode == mode,
-                        onClick = {
-                            dismissKeyboard()
-                            viewModel.updateImageSpeedMode(mode)
-                        },
-                        label = {
-                            Text(if (currentLanguage == AppLanguage.HINDI) mode.labelHi else mode.labelEn)
-                        },
-                        modifier = Modifier.testTag("image_speed_mode_${mode.wireValue.lowercase()}")
-                    )
-                }
-            }
-            Text(
-                text = if (currentLanguage == AppLanguage.HINDI) uiModel.speedMode.hintHi else uiModel.speedMode.hintEn,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // Unlimited Third-Party AI Engine Selector
-            Text(
-                text = if (currentLanguage == AppLanguage.HINDI) "अनलिमिटेड थर्ड-पार्टी AI इंजन" else "UNLIMITED THIRD-PARTY AI ENGINE",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ThirdPartyImageEngine.entries.forEach { engine ->
-                    FilterChip(
-                        selected = uiModel.selectedEngine == engine,
-                        onClick = {
-                            dismissKeyboard()
-                            viewModel.updateImageEngine(engine)
-                        },
-                        label = {
-                            Text(if (currentLanguage == AppLanguage.HINDI) engine.labelHi else engine.labelEn)
-                        },
-                        modifier = Modifier.testTag("image_engine_${engine.wireValue.lowercase()}")
-                    )
-                }
-            }
-
-            // Automatic Google Subject Reference Search Card (identifies real people, characters & landmarks first)
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (uiModel.googleReferenceSearchEnabled) {
-                        ElectricCyan.copy(alpha = 0.55f)
+            // Primary Generate Action
+            Button(
+                onClick = {
+                    dismissKeyboard()
+                    if (autoConfirmGeneration) {
+                        viewModel.generateImage(context, currentLanguage, isRegenerate = false)
                     } else {
-                        MaterialTheme.colorScheme.outlineVariant
+                        pendingRegenerateFlag = false
+                        rememberConfirmationChecked = false
+                        showCostConfirmDialog = true
                     }
+                },
+                enabled = uiModel.prompt.isNotBlank() && uiModel.genState !is ImageGenUiState.Loading,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ElectricCyan,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
                 ),
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("image_google_ref_card")
+                    .height(54.dp)
+                    .testTag("image_generate_button")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.TravelExplore,
-                        contentDescription = null,
-                        tint = if (uiModel.googleReferenceSearchEnabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = if (currentLanguage == AppLanguage.HINDI) {
-                                "Google रेफ़रेंस स्मार्ट सर्च"
-                            } else {
-                                "Google Reference Smart Search"
-                            },
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = if (currentLanguage == AppLanguage.HINDI) {
-                                "इमेज बनाने से पहले Google पर पहचान सर्च करके सटीक आउटपुट देता है"
-                            } else {
-                                "Searches Google to identify people, characters & landmarks before generating"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = uiModel.googleReferenceSearchEnabled,
-                        onCheckedChange = { enabled ->
-                            dismissKeyboard()
-                            viewModel.toggleGoogleReferenceSearch(enabled)
-                        },
-                        modifier = Modifier.testTag("image_google_ref_switch")
-                    )
-                }
-            }
-
-            // Smart Internet Reference Research Panel
-            SmartReferenceResearchPanel(
-                tagPrefix = "photo",
-                currentLanguage = currentLanguage,
-                enabled = uiModel.smartResearchEnabled,
-                referenceCount = uiModel.referenceCount,
-                creativeFreedom = uiModel.creativeFreedom,
-                researchState = uiModel.researchState,
-                canResearchNow = uiModel.prompt.isNotBlank() && uiModel.genState !is ImageGenUiState.Loading,
-                onToggleEnabled = {
-                    dismissKeyboard()
-                    viewModel.togglePhotoSmartResearch(it)
-                },
-                onSelectReferenceCount = { viewModel.updatePhotoReferenceCount(it) },
-                onSelectCreativeFreedom = { viewModel.updatePhotoCreativeFreedom(it) },
-                onResearchNow = {
-                    dismissKeyboard()
-                    viewModel.researchPhotoReferences()
-                },
-                onShowMessage = onShowSnackbar
-            )
-
-            // Aspect Ratio Selector
-            Text(
-                text = strings.aspectRatioHeading,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                AspectRatioOption.entries.forEach { ratio ->
-                    FilterChip(
-                        selected = uiModel.selectedAspectRatio == ratio,
-                        onClick = { viewModel.updateImageAspectRatio(ratio) },
-                        label = { Text(ratio.label) },
-                        modifier = Modifier.testTag("image_ratio_${ratio.wireValue}")
-                    )
-                }
-            }
-
-            // Resolution Selector (1K, 2K, 4K) with live pixel readout
-            Text(
-                text = strings.resolutionHeading,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ImageResolutionOption.entries.forEach { res ->
-                    val (pw, ph) = com.example.data.ai.ThirdPartyMediaAiService.targetDimensionsFor(
-                        uiModel.selectedAspectRatio,
-                        res
-                    )
-                    FilterChip(
-                        selected = uiModel.selectedResolution == res,
-                        onClick = { viewModel.updateImageResolution(res) },
-                        label = { Text("${res.label} · ${pw}×${ph}") },
-                        modifier = Modifier.testTag("image_resolution_${res.wireValue.lowercase()}")
-                    )
-                }
-            }
-            Text(
-                text = "${uiModel.selectedResolution.label}: ${uiModel.selectedResolution.detailHint}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // Style Preset Chips
-            Text(
-                text = strings.stylePresetHeading,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StudioStylePresets.imagePresets.forEach { preset ->
-                    FilterChip(
-                        selected = uiModel.selectedStyle == preset,
-                        onClick = { viewModel.updateImageStyle(preset) },
-                        label = { Text(preset) }
-                    )
-                }
-            }
-
-            // Generate + Enhance Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        dismissKeyboard()
-                        viewModel.enhanceImagePrompt()
-                    },
-                    enabled = uiModel.prompt.isNotBlank() && !uiModel.enhancingPrompt,
-                    modifier = Modifier
-                        .height(52.dp)
-                        .testTag("image_enhance_prompt_button")
-                ) {
-                    if (uiModel.enhancingPrompt) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                SuyogSymbolIcon(size = 18.dp, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (uiModel.referenceBitmap != null) {
+                        if (isHindi) "फ़ोटो एडिट करें" else "Apply Photo Edit"
                     } else {
-                        SuyogSymbolIcon(size = 18.dp, contentDescription = null)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.enhanceButton)
-                }
-
-                Button(
-                    onClick = {
-                        dismissKeyboard()
-                        if (autoConfirmGeneration) {
-                            viewModel.generateImage(context, currentLanguage, isRegenerate = false)
-                        } else {
-                            pendingRegenerateFlag = false
-                            rememberConfirmationChecked = false
-                            showCostConfirmDialog = true
-                        }
+                        strings.generateImageCta
                     },
-                    enabled = uiModel.prompt.isNotBlank() && uiModel.genState !is ImageGenUiState.Loading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ElectricCyan,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("image_generate_button")
-                ) {
-                    SuyogSymbolIcon(size = 18.dp, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (uiModel.referenceBitmap != null) strings.editWithGeminiCta else strings.generateImageCta,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
+                    style = MaterialTheme.typography.titleSmall
+                )
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -1155,8 +681,7 @@ fun ImageStudioScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "Config: ${uiModel.selectedAspectRatio.wireValue} · ${uiModel.selectedResolution.label} · ${uiModel.selectedStyle}" +
-                            if (uiModel.smartResearchEnabled) " · Smart Refs (${uiModel.referenceCount}, ${uiModel.creativeFreedom.labelEn})" else "",
+                        text = "${parsedDirectives.aspectRatio.wireValue} · ${parsedDirectives.resolution.wireValue} · ${parsedDirectives.stylePreset}",
                         style = MaterialTheme.typography.labelMedium,
                         color = ElectricCyan
                     )
@@ -1207,11 +732,11 @@ fun ImageStudioScreen(
         FullScreenMediaViewerDialog(
             content = FullScreenMediaContent.Photo(
                 title = uiModel.prompt.ifBlank { strings.photoStudioTitle },
-                subtitle = "${uiModel.selectedResolution.wireValue} · ${uiModel.selectedAspectRatio.wireValue} · ${uiModel.selectedStyle}",
+                subtitle = "${parsedDirectives.resolution.wireValue} · ${parsedDirectives.aspectRatio.wireValue}",
                 bitmap = fullScreenSuccess.bitmap,
                 localFile = localFile
             ),
-            downloadLabel = if (currentLanguage == AppLanguage.HINDI) "गैलरी में डाउनलोड करें" else "Download to Gallery",
+            downloadLabel = if (isHindi) "गैलरी में डाउनलोड करें" else "Download to Gallery",
             shareLabel = stringResource(R.string.action_share),
             onDownload = { viewModel.exportCurrentImageToGallery(context) },
             onShare = localFile?.let { file ->

@@ -93,21 +93,28 @@ fun AdminUpdateConsoleSheet(
 ) {
     val isHindi = currentLanguage == AppLanguage.HINDI
 
-    val suggestedNextCode = maxOf(
-        installedVersionCode + 1,
-        (currentConfig?.latestVersionCode ?: installedVersionCode) + 1
-    )
+    val remoteAheadOrSame = currentConfig != null &&
+        currentConfig.latestVersionCode >= installedVersionCode
+    val suggestedNextCode = if (remoteAheadOrSame) {
+        maxOf(installedVersionCode + 1, currentConfig.latestVersionCode + 1)
+    } else {
+        installedVersionCode
+    }
     val baseVer = currentConfig?.latestVersion?.takeIf { SemVerComparator.isValidSemVer(it) }
         ?: installedVersionName
-    val suggestedNextVersion = remember(baseVer) {
-        val parts = baseVer.split('.').mapNotNull { it.toIntOrNull() }
-        if (parts.size == 3) "${parts[0]}.${parts[1]}.${parts[2] + 1}" else "1.3.1"
+    val suggestedNextVersion = remember(baseVer, remoteAheadOrSame, installedVersionName) {
+        if (!remoteAheadOrSame && SemVerComparator.isValidSemVer(installedVersionName)) {
+            installedVersionName
+        } else {
+            val parts = baseVer.split('.').mapNotNull { it.toIntOrNull() }
+            if (parts.size == 3) "${parts[0]}.${parts[1]}.${parts[2] + 1}" else installedVersionName
+        }
     }
 
-    var latestVersion by remember(currentConfig) {
+    var latestVersion by remember(currentConfig, suggestedNextVersion) {
         mutableStateOf(suggestedNextVersion)
     }
-    var latestVersionCode by remember(currentConfig) {
+    var latestVersionCode by remember(currentConfig, suggestedNextCode) {
         mutableStateOf(suggestedNextCode.toString())
     }
     var minimumRequiredVersion by remember(currentConfig) {
@@ -116,16 +123,24 @@ fun AdminUpdateConsoleSheet(
     var releaseDate by remember(currentConfig) {
         mutableStateOf(SemVerComparator.todayDateLabel())
     }
-    var releaseNotes by remember(currentConfig) {
+    val defaultV31Notes = "• Single-prompt Image, Video & Voice Studios (+ Gallery photo upload)\n• Auto-detects ratio, 1K/2K/4K quality, duration, style, language, tone & audio from your prompt\n• Smart HD motion-reel fallback for Video & instant mood backdrops for Photo/Background edits\n• Clean neutral interface with zero clutter & built-in In-App Software Update"
+    val defaultV31Fixes = "• Fixed image, video, background replace, and add/remove object crash/error paths\n• Fixed Voice Studio locale fallback on devices missing regional voice packs\n• Removed redundant prompt boxes, ratio/style chip walls & technical error text\n• Resolved compilation & stability issues across Studio screens"
+    var releaseNotes by remember(currentConfig, remoteAheadOrSame) {
         mutableStateOf(
-            currentConfig?.releaseNotes?.ifBlank { null }
-                ?: "• Samsung-style Direct In-App Software Update (no website needed)\n• Ultra-smooth 60/120Hz entrance animation & flush ChatGPT keyboard\n• Faster 3P AI Photo (3–5s) & HD Video Generator (10–20s)"
+            if (remoteAheadOrSame) {
+                currentConfig.releaseNotes.ifBlank { null } ?: defaultV31Notes
+            } else {
+                defaultV31Notes
+            }
         )
     }
-    var bugFixes by remember(currentConfig) {
+    var bugFixes by remember(currentConfig, remoteAheadOrSame) {
         mutableStateOf(
-            currentConfig?.bugFixes?.ifBlank { null }
-                ?: "• Fixed keyboard blank gap across all Android phones\n• Improved entrance animation smoothness & update stability"
+            if (remoteAheadOrSame) {
+                currentConfig.bugFixes.ifBlank { null } ?: defaultV31Fixes
+            } else {
+                defaultV31Fixes
+            }
         )
     }
     var updateAvailable by remember(currentConfig) {
